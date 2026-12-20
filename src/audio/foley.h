@@ -29,10 +29,14 @@ private:
     enum class Area { Quiet, Mine, Forest, Waste, Keep };
     static Area area(const DataSegment& ds);
     using Clip = std::vector<float>;
-    struct Voice {
-        const Clip* clip = nullptr;
+    struct Path {
         float cursor = 0, rate = 1, gain = 0, pan = 0;
         float damping = 1, filtered = 0;
+    };
+    struct Voice {
+        const Clip* clip = nullptr;
+        // The dry contact and both early reflections share a lifetime.
+        std::array<Path, 3> paths{};
         int owner = 0;
     };
     void trigger(Cue cue, float gain, int delay = 0, float pan = 0);
@@ -52,20 +56,27 @@ private:
     int level_ = -1, x_ = -1, y_ = -1;
     Door collapse_;
     bool breaking_ = false, rolling_ = false;
-    float travel_pan_ = 0, door_pan_ = 0;
+    float door_pan_ = 0;
     int fragments_ = 0;
     Area room_ = Area::Quiet;
 
     struct Wind {
         float low = 0, mid = 0, high = 0;
         float air = 0, rain = 0, rumble = 0;
+        float exposure = 1, gust = 0, swell = 0;
     } wind_;
     struct Water {
         float wash = 0, spray = 0, spread = 0;
         float gain = 0, pan = 0, target = 0, direction = 0;
+        float churn = 0, crest = 0;
     } water_;
+    struct Travel {
+        float pan = 0, gain = 0, brightness = 0, filtered = 0;
+        float target_pan = 0, level = 0, cutoff = 0;
+        float phase = 0, motion = 0;
+    } travel_;
     std::uint32_t seed_ = 0x17CE;
-    float phase_ = 0, motion_ = 0, travel_gain_ = 0, debris_gain_ = 0, drift_ = 0;
+    float debris_gain_ = 0;
 };
 
 }  // namespace bt

@@ -119,6 +119,56 @@ visible. Missing trim leaves the original frame. The optional files stay
 local. The 4× pass also accepts the existing material maps, with 512 samples
 per side recommended.
 
+## Relief
+
+Use F3 to enter Relief or return to Vista. F4 steps from Relief to Vista
+and then to the 2× view. F6 compares the selected view with Classic.
+`relief=1` remembers the selection. `--relief 1` requests it on startup.
+On Windows, select SDL's Direct3D 11 renderer on a device supporting
+feature level 11.0 or higher. If the backend lacks this device or setup
+fails, the player uses Vista. Menus and movies use the existing renderer.
+
+### Geometry and compositing
+
+The camera uses an orthographic projection. A map pixel still covers four
+output pixels on each axis. F7 changes the internal target from 1280×960
+to 1728×960, including the inventory and caption strip. The side columns
+reveal neighbouring tiles without enabling actors in the next room.
+
+- Two native-resolution stencils record terrain and the frontmost layer
+  of the displayed page. They preserve priority, including posts in front
+  of actors, water behind platforms and text over the world.
+- A room mesh models rock fractures, tree trunks, sandstone, recesses and
+  blue masonry. Fixtures follow the live tiles. A blast changes the door
+  mesh when the map changes. The cache key includes visible cells, camera,
+  level and width. A held frame reuses the last texture.
+- The part pool sets each pose and facing direction. Recognised poses
+  receive shaped body and equipment surfaces. Less certain poses use
+  curved surfaces following the current outline. Unrecognised banks and
+  small effects retain their drawn parts. Collision remains in the VM.
+- A depth buffer resolves the triangles. Material normals, nearby
+  lights, contact shading, moving water, mist and an exposure pass
+  supply the lighting. These passes run in an isolated command list on
+  the SDL device. Normal play presents the resulting texture directly.
+  Recording reads it back once per simulation tick.
+
+### Local maps
+
+The optional `packs/relief` directory has two opaque RGB BMPs. Each is a
+2×2 atlas. Read left to right, the top row contains the mines and forest
+and the lower row contains the wastes and keep. Each side must be between
+64 and 4096 pixels. Keep the edges clear of borders and text.
+
+| File | Use | Without it |
+| --- | --- | --- |
+| `depth.bmp` | Distant colour and atmosphere behind the live tiles | Original scenery and palette |
+| `stone.bmp` | Regional material colour and small normal variations | Mesh materials |
+
+Relief also reads the optional `strata` maps and the `vista` panel and
+sill. The trim requires both images. The four individual Vista backgrounds
+are used by Vista only. F3 out and back reloads the two atlases. Keep
+these private files outside version control.
+
 ## Verification
 
 Run CTest for the material importer format, missing packs, layer masks,

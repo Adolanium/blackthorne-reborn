@@ -24,6 +24,7 @@
 #include "render/enhanced.h"
 #include "render/filters.h"
 #include "render/renderer.h"
+#include "render/relief_renderer.h"
 
 namespace {
 
@@ -52,17 +53,20 @@ public:
     }
     Filter filter = Filter::Sharp;
 
-    void present(const bt::Image& frame, bool flip = true, bool upload = true) {
+    void present(const bt::Image& frame, bool flip, bool upload, SDL_Texture* rendered) {
         const bt::Image* image = &frame;
-        if (filter == Filter::Smooth && frame.height < 4 * bt::Renderer::kScreenHeight) {
+        if (!rendered && filter == Filter::Smooth && frame.height < 4 * bt::Renderer::kScreenHeight) {
             if (upload) {
                 bt::scale2x(frame, x2_);
                 if (frame.height == bt::Renderer::kScreenHeight) bt::scale2x(x2_, x4_);
             }
             image = frame.height == bt::Renderer::kScreenHeight ? &x4_ : &x2_;
         }
-        source_ = fit(source_, image->width, image->height, SDL_TEXTUREACCESS_STREAMING);
-        if (upload) SDL_UpdateTexture(source_, nullptr, image->pixels.data(), image->width * 4);
+        if (!rendered) {
+            source_ = fit(source_, image->width, image->height, SDL_TEXTUREACCESS_STREAMING);
+            if (upload) SDL_UpdateTexture(source_, nullptr, image->pixels.data(), image->width * 4);
+        }
+        SDL_Texture* input = rendered ? rendered : source_;
 
         int ww = 0, wh = 0;
         SDL_GetCurrentRenderOutputSize(sdl_, &ww, &wh);
@@ -76,19 +80,19 @@ public:
             dst = {std::floor((ww - frame.width * s) / 2), std::floor((wh - frame.height * s) / 2), std::floor(frame.width * s),
                    std::floor(frame.height * s)};
         }
-        SDL_Texture* shown = source_;
+        SDL_Texture* shown = input;
         if (filter == Filter::Smooth) {
-            SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureScaleMode(input, SDL_SCALEMODE_LINEAR);
         } else if (filter == Filter::Pixel || (frame.width * whole == dst.w && frame.height * whole == dst.h)) {
-            SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureScaleMode(input, SDL_SCALEMODE_NEAREST);
         } else {
-            SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureScaleMode(input, SDL_SCALEMODE_NEAREST);
             if (!prescaled_ || prescaled_->w != frame.width * whole || prescaled_->h != frame.height * whole) upload = true;
             prescaled_ = fit(prescaled_, frame.width * whole, frame.height * whole, SDL_TEXTUREACCESS_TARGET);
             SDL_SetTextureScaleMode(prescaled_, SDL_SCALEMODE_LINEAR);
             if (upload) {
                 SDL_SetRenderTarget(sdl_, prescaled_);
-                SDL_RenderTexture(sdl_, source_, nullptr, nullptr);
+                SDL_RenderTexture(sdl_, input, nullptr, nullptr);
                 SDL_SetRenderTarget(sdl_, nullptr);
             }
             shown = prescaled_;
@@ -136,6 +140,7 @@ struct Settings {
     bool wide = false;
     bool enhanced = true;
     bool vista = false;
+    bool relief = false;
     bool flashes = true;
     bool shake = true;
     bool foley = true;
@@ -174,6 +179,8 @@ Settings load_settings(const std::filesystem::path& path) {
             s.enhanced = std::atoi(line.c_str() + 9) != 0;
         } else if (line.rfind("vista=", 0) == 0) {
             s.vista = std::atoi(line.c_str() + 6) != 0;
+        } else if (line.rfind("relief=", 0) == 0) {
+            s.relief = std::atoi(line.c_str() + 7) != 0;
         } else if (line.rfind("flashes=", 0) == 0) {
             s.flashes = std::atoi(line.c_str() + 8) != 0;
         } else if (line.rfind("shake=", 0) == 0) {
@@ -210,7 +217,7 @@ Settings load_settings(const std::filesystem::path& path) {
 void save_settings(const std::filesystem::path& path, const Settings& s) {
     std::ofstream out(path);
     out << "filter=" << static_cast<int>(s.filter) << "\nwidescreen=" << (s.wide ? 1 : 0) << "\nsoundfont=" << s.soundfont
-        << "\nenhanced=" << s.enhanced << "\nvista=" << s.vista << "\nflashes=" << s.flashes << "\nshake=" << s.shake
+        << "\nenhanced=" << s.enhanced << "\nvista=" << s.vista << "\nrelief=" << s.relief << "\nflashes=" << s.flashes << "\nshake=" << s.shake
         << "\nfoley=" << s.foley << "\neffects=" << s.effects << "\nmusic=" << s.music << "\nambience=" << s.ambience
         << '\n';
     for (const bt::Binding& b : s.bindings) {
@@ -226,7 +233,7 @@ void save_settings(const std::filesystem::path& path, const Settings& s) {
 int main(int argc, char** argv) {
     std::filesystem::path data_path = kDefaultData;
     int wide_arg = -1, filter_arg = -1, level_arg = 0, width = bt::Renderer::kScreenWidth * 4, height = bt::Renderer::kScreenHeight * 4;
-    int enhanced_arg = -1, vista_arg = -1, flashes_arg = -1, shake_arg = -1;
+    int enhanced_arg = -1, vista_arg = -1, relief_arg = -1, flashes_arg = -1, shake_arg = -1;
     int foley_arg = -1, music_arg = -1, effects_arg = -1, ambience_arg = -1;
     std::filesystem::path packs;
     bt::Playback playback;
@@ -236,6 +243,7 @@ int main(int argc, char** argv) {
         const char* next = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--filter") filter_arg = std::atoi(next), ++i;
         else if (a == "--enhanced") enhanced_arg = std::atoi(next), ++i;
+        else if (a == "--relief") relief_arg = std::atoi(next), ++i;
         else if (a == "--vista") vista_arg = std::atoi(next), ++i;
         else if (a == "--flashes") flashes_arg = std::atoi(next), ++i;
         else if (a == "--shake") shake_arg = std::atoi(next), ++i;
@@ -295,6 +303,10 @@ int main(int argc, char** argv) {
     SDL_free(pref);
     SDL_Window* window = nullptr;
     SDL_Renderer* sdl = nullptr;
+    // A single-threaded D3D11 device cannot record isolated command lists.
+#ifdef _WIN32
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE, "1");
+#endif
     if (!SDL_CreateWindowAndRenderer("Blackthorne Reborn", width, height,
                                      playback.active() ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE, &window, &sdl))
         return 1;
@@ -302,7 +314,13 @@ int main(int argc, char** argv) {
     Settings settings = playback.active() ? Settings{} : load_settings(settings_path);
     // Keep scripted comparisons on the reference path unless requested.
     if (playback.active()) settings.enhanced = false;
-    if (vista_arg >= 0) settings.vista = vista_arg != 0;
+    if (vista_arg >= 0) {
+        settings.vista = vista_arg != 0;
+        settings.relief = false;
+    }
+    if (relief_arg >= 0) settings.relief = relief_arg != 0;
+    if (relief_arg > 0) settings.enhanced = true;
+    if (settings.relief) settings.vista = true;
     if (vista_arg > 0) settings.enhanced = true;
     if (enhanced_arg >= 0) settings.enhanced = enhanced_arg != 0;
     if (flashes_arg >= 0) settings.flashes = flashes_arg != 0;
@@ -316,6 +334,14 @@ int main(int argc, char** argv) {
     enhanced.vista = settings.vista;
     const unsigned vistas = settings.vista ? enhanced.load_vistas(packs / "vista") : 0;
     const auto material_count = enhanced.materials.load(packs / "strata");
+    bt::ReliefRenderer relief(renderer);
+    auto start_relief = [&] {
+        if (!relief.available() && !relief.open(sdl, packs, enhanced.materials)) {
+            settings.relief = false;
+            SDL_Log("This display uses the Vista fallback");
+        }
+    };
+    if (settings.relief) start_relief();
     if (playback.active()) settings.foley = false;
     if (foley_arg >= 0) settings.foley = foley_arg != 0;
     if (music_arg >= 0) settings.music = std::min(100, music_arg);
@@ -330,8 +356,8 @@ int main(int argc, char** argv) {
     if (!playback.active()) audio.open();
     if (!playback.route.empty() && !playback.resume) {
         std::ofstream report(playback.route / "session.txt");
-        report << "SDL " << SDL_GetRendererName(sdl) << ", " << (settings.enhanced ? (settings.vista ? "vista" : "enhanced") : "classic")
-               << ", vistas " << vistas << "/4"
+        report << "SDL " << SDL_GetRendererName(sdl) << ", " << (settings.enhanced ? (settings.relief ? "relief" : settings.vista ? "vista" : "enhanced") : "classic")
+               << ", relief maps " << relief.assets() << "/2, vistas " << vistas << "/4"
                << ", materials " << material_count << "/4, foley " << (settings.foley ? "on" : "off")
                << ", layers " << layer_count << "/5, SoundFont " << (music.using_soundfont() ? "loaded" : "unavailable")
                << ", music " << settings.music << "%\n";
@@ -353,7 +379,18 @@ int main(int argc, char** argv) {
     bt::RenderOptions render_opt;
     render_opt.extra = settings.wide ? bt::kWideExtra : 0;
     render_opt.shake = settings.shake;
+    SDL_Texture* rendered = nullptr;
     auto draw = [&](bt::Image& frame) {
+        rendered = nullptr;
+        if (settings.enhanced && settings.relief) {
+            rendered = relief.render(*game, render_opt, settings.flashes, playback.record ? &frame : nullptr);
+            if (rendered) {
+                frame.width = rendered->w;
+                frame.height = rendered->h;
+                return;
+            }
+            if (!relief.available()) settings.relief = false;
+        }
         if (settings.enhanced) enhanced.render_screen(*game, frame, render_opt);
         else renderer.render_screen(*game, frame, render_opt);
     };
@@ -379,6 +416,8 @@ int main(int argc, char** argv) {
     if (playback.active()) {
         bt::Image frame;
         const bool profile = !playback.route.empty();
+        unsigned mesh_frames = 0, builds = 0;
+        std::size_t room_peak = 0, actor_peak = 0;
         bool ok = true;
         try {
             for (int tick = playback.first_tick(); tick < playback.ticks; ++tick) {
@@ -389,10 +428,17 @@ int main(int argc, char** argv) {
                 playback.mix(audio, std::clamp(game->frame_retraces(), 1, 8));
                 playback.checkpoint(*game, tick);
                 draw(frame);
+                if (profile && rendered) {
+                    const auto& scene = relief.frame();
+                    ++mesh_frames;
+                    builds += scene.changed ? 1 : 0;
+                    room_peak = std::max(room_peak, scene.room.vertices.size() / 3);
+                    actor_peak = std::max(actor_peak, scene.actors.vertices.size() / 3);
+                }
                 const int passes = profile ? std::clamp(game->frame_retraces(), 1, 8) : 1;
                 for (int pass = 0; pass < passes; ++pass) {
                     if (pass) playback.begin_frame();
-                    display->present(frame, false, pass == 0);
+                    display->present(frame, false, pass == 0, rendered);
                     if (!pass && (profile || !running || tick + 1 == playback.ticks))
                         playback.capture(sdl, frame, tick);
                     if (profile) {
@@ -404,10 +450,19 @@ int main(int argc, char** argv) {
                 if (!running) break;
             }
             playback.finish();
+            if (profile && relief_arg > 0) {
+                std::ofstream report(playback.route / "session.txt", std::ios::app);
+                report << (playback.resume ? "Resume" : "Route") << " 3D ticks " << mesh_frames
+                       << ", room builds " << builds << ", peak triangles " << room_peak << " room, "
+                       << actor_peak << " actors\n";
+                if (!relief.available() || !mesh_frames || !room_peak || !actor_peak)
+                    throw std::runtime_error("3D route did not render both mesh layers");
+            }
         } catch (const std::exception& ex) {
             std::fprintf(stderr, "playback error: %s\n", ex.what());
             ok = false;
         }
+        relief.close();
         display.reset();
         SDL_DestroyRenderer(sdl);
         SDL_DestroyWindow(window);
@@ -428,6 +483,10 @@ int main(int argc, char** argv) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_RENDER_TARGETS_RESET ||
                 e.type == SDL_EVENT_RENDER_DEVICE_RESET) dirty = true;
+            if (e.type == SDL_EVENT_RENDER_DEVICE_RESET && relief.available()) {
+                relief.close();
+                if (settings.relief) start_relief();
+            }
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F11)
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
@@ -437,8 +496,20 @@ int main(int argc, char** argv) {
                 save_settings(settings_path, settings);
                 SDL_SetWindowTitle(window, settings.foley ? "Blackthorne Reborn - enhanced sound" : "Blackthorne Reborn - classic sound");
             }
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F3) {
+                settings.relief = !settings.enhanced || !settings.relief;
+                settings.enhanced = settings.vista = enhanced.vista = true;
+                if (settings.relief) start_relief();
+                else relief.close();
+                enhanced.load_vistas(packs / "vista");
+                dirty = true;
+                save_settings(settings_path, settings);
+                SDL_SetWindowTitle(window, settings.relief ? "Blackthorne Reborn - 3D" : "Blackthorne Reborn - Vista");
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F4) {
-                settings.vista = !settings.enhanced || !settings.vista;
+                settings.vista = settings.relief || !settings.enhanced || !settings.vista;
+                settings.relief = false;
+                relief.close();
                 settings.enhanced = true;
                 enhanced.vista = settings.vista;
                 if (settings.vista) enhanced.load_vistas(packs / "vista");
@@ -452,6 +523,7 @@ int main(int argc, char** argv) {
                 dirty = true;
                 save_settings(settings_path, settings);
                 SDL_SetWindowTitle(window, !settings.enhanced ? "Blackthorne Reborn - classic" :
+                                   settings.relief ? "Blackthorne Reborn - 3D" :
                                    settings.vista ? "Blackthorne Reborn - Vista" : "Blackthorne Reborn - enhanced");
             }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F8) {
@@ -512,7 +584,7 @@ int main(int argc, char** argv) {
         if (acc > frame_seconds(*game) * 5) acc = 0;  // don't spiral after a stall
 
         if (dirty) draw(frame);
-        display->present(frame, true, dirty);
+        display->present(frame, true, dirty, rendered);
         dirty = false;
         if (!vsync) {
             const Uint64 elapsed = SDL_GetTicksNS() - now;
@@ -521,6 +593,7 @@ int main(int argc, char** argv) {
         }
     }
     if (pad) SDL_CloseGamepad(pad);
+    relief.close();
     display.reset();
     SDL_DestroyRenderer(sdl);
     SDL_DestroyWindow(window);

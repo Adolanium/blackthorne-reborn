@@ -52,6 +52,23 @@ without one, the playback trace should show the same positions and timing
 in refresh counts. Timings in microseconds depend on the system. The 4:3
 route writes 480 uncompressed 1280×960 frames, about 2.2 GiB per recording.
 
+### 3D route
+
+On Windows with Direct3D 11, exercise both paths at the same size.
+
+```
+python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/vista-test --vista --wide --foley --size 1728x960 --record
+python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/relief-test --relief --wide --foley --size 1728x960 --record
+python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/relief-time --relief --wide --foley --size 2560x1440 --pace
+```
+
+A recorded widescreen run uses about 3 GiB. The route reports the active
+backend, loaded packs, ticks drawn in 3D, room rebuilds and peak triangle
+counts in `session.txt`. When explicitly testing Relief, the wrapper fails
+on software fallback. Normal interactive play still falls back to Vista.
+For a pack-free test, add `--packs` with an empty directory. Pass
+`--relief --wide --foley` to `tools/playtest.py` for the longer level runs.
+
 The optional video command uses FFmpeg with H.264 and AAC. It encodes
 the native frames in presentation order. Use the PNGs for output-size
 checks. Without a SoundFont, offline playback still renders samples and

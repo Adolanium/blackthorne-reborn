@@ -52,9 +52,17 @@ add_library(btrender STATIC
     src/render/ink.cpp
     src/render/vista.cpp
     src/render/actors_hd.cpp
+    src/render/relief_renderer.cpp
+    src/render/relief_gpu.cpp
+    src/render/figures.cpp
+    src/render/fixtures.cpp
+    src/render/scenery.cpp
 )
 find_package(Threads REQUIRED)
 target_link_libraries(btrender PUBLIC btengine PRIVATE SDL3::SDL3-static Threads::Threads)
+if(WIN32)
+    target_link_libraries(btrender PRIVATE d3d11 d3dcompiler)
+endif()
 
 add_library(btaudio STATIC src/audio/audio.cpp src/audio/music.cpp src/audio/foley.cpp)
 target_link_libraries(btaudio PUBLIC btengine SDL3::SDL3-static)
@@ -147,3 +155,18 @@ target_link_libraries(btvistatests PRIVATE btrender SDL3::SDL3-static)
 add_test(NAME vista COMMAND btvistatests
          "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")
 set_tests_properties(vista PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(btrelieftests tests/relief_tests.cpp)
+target_link_libraries(btrelieftests PRIVATE btrender)
+add_test(NAME relief COMMAND btrelieftests
+         "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")
+set_tests_properties(relief PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(btscenerytests tests/scenery_tests.cpp)
+target_link_libraries(btscenerytests PRIVATE btrender)
+add_test(NAME scenery COMMAND btscenerytests)
+
+add_executable(btfiguretests tests/figures_tests.cpp)
+target_link_libraries(btfiguretests PRIVATE btrender)
+add_test(NAME figures COMMAND btfiguretests
+         "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")

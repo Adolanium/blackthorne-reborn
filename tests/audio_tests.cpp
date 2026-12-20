@@ -182,6 +182,7 @@ void test_hover_bomb(bt::Game& game, bt::Audio& audio, bt::Music& music, bool di
     ds.set_u16(0x37E, song ? 1 : 0);
     game.load_level(0xC1, direct ? 968 : 856, direct ? 316 : 396);
     int starts = 0, stop = -1, opened = -1;
+    float near_energy = 0, far_energy = 0;
     using Kind = bt::VmEvent::Kind;
     Block block{};
     // The explosion sample lasts just over two seconds from tick 162.
@@ -207,12 +208,45 @@ void test_hover_bomb(bt::Game& game, bt::Audio& audio, bt::Music& music, bool di
         if (enhanced) audio.render(block.data(), frames);
         else music.render(block.data(), frames);
         if (!direct && t == 140) check(heard(block), "hover bomb was silent in motion");
+        if (!direct && enhanced && !song) {
+            // Compare equal spans before and after the bomb rounds the
+            // solid ledge, away from the initial throw and final explosion.
+            const float energy = channel_energy(block, 0) + channel_energy(block, 1);
+            if (t >= 72 && t < 96) near_energy += energy;
+            if (t >= 131 && t < 155) far_energy += energy;
+        }
         if (enhanced && !song && t == stop)
             check(channel_energy(block, 1) > channel_energy(block, 0), "breach was not localized at the door");
         if (t == final_tick) check(heard(block) == song, song ? "door silenced music" : "hover bomb still audible after impact");
     }
     check(starts == (direct ? 0 : 2), "unexpected number of hover bomb travel cues");
     check(stop == (direct ? 52 : 162) && opened == stop + 3, "bomb stop and door opening did not match the route");
+    if (!direct && enhanced && !song)
+        check(far_energy > 0 && far_energy < near_energy * .65f, "travel did not recede behind the ledge");
+}
+
+void test_contacts(bt::Game& game) {
+    game.boot();
+    game.load_level(0xC1, 856, 396);
+    auto& m = game.machine();
+    // Keep the contact material fixed and remove only the reflecting walls.
+    // The first milliseconds must match. Later returns should disappear.
+    bt::Foley enclosed, open;
+    enclosed.update(game, false);
+    const auto row = static_cast<std::uint16_t>((m.ds.field(bt::field::kY, 0) - 8) / 16);
+    for (std::uint16_t x = 0; x < m.ds.u16(bt::Machine::kMapWidth); ++x) m.set_cell(x, row, 0);
+    open.update(game, false);
+    enclosed.play(0xBD, m.ds);
+    open.play(0xBD, m.ds);
+    Block a{}, b{};
+    enclosed.mix(a.data(), frames, 1, 0);
+    open.mix(b.data(), frames, 1, 0);
+    check(heard(a) && std::equal(a.begin(), a.begin() + 512, b.begin()), "room processing changed the foot attack");
+    check(a != b, "walls did not reflect the foot contact");
+    enclosed.reset();
+    a.fill(0);
+    enclosed.mix(a.data(), frames, 1, 0);
+    check(!heard(a), "discarding a room left a contact reflection playing");
 }
 
 void test_waterfall(bt::Game& game, bt::Audio& audio) {
@@ -298,6 +332,7 @@ int main(int argc, char** argv) {
             }
         }
         bt::Game game(archive, data.parent_path() / "BTHORNE.EXE");
+        test_contacts(game);
         test_waterfall(game, audio);
         test_interrupted_throw(game, audio);
         test_hover_bomb(game, audio, music, false, true, true);

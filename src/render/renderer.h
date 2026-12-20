@@ -66,6 +66,7 @@ private:
     // The enhanced path needs the same masks, dirty-cell order and camera
     // origins as the reference image, including on partly obscured actors.
     friend class EnhancedRenderer;
+    friend class ReliefRenderer;
     enum class Layer : std::uint8_t { Empty, Back, Front, BackCover, FrontCover, Sprite, Text };
     struct Layers {
         std::vector<Layer> pixels, tiles;
@@ -73,7 +74,8 @@ private:
         int screen_x, screen_y, shift;
     };
     void compose(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const;
-    void playfield(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const;
+    void playfield(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers,
+                   Image* underlay = nullptr) const;
 
     // A map layer: cells at `layer_offset` in the map segment, `row_bytes` per row,
     // `width` x `height` cells, viewed from (cam_x, cam_y).

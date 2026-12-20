@@ -49,6 +49,10 @@ def run(game, args, extra, name):
     if os.path.exists(shot):
         os.remove(shot)
     cmd = [game, os.path.join(args.data_dir, 'DATA.DAT'), '--ticks', str(args.frames), '--size', '640x480', '--shot', shot] + extra
+    if args.relief:
+        cmd += ["--relief", "1"]
+    if args.wide:
+        cmd += ["--wide", "1"]
     if args.vista:
         cmd += ["--vista", "1"]
     if args.enhanced:
@@ -62,6 +66,8 @@ def run(game, args, extra, name):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return False, 'exit code %d %s' % (r.returncode, r.stderr.strip()[:200])
+    if args.relief and ("Vista fallback" in r.stderr or "Restoring the software presentation" in r.stderr):
+        return False, "3D presentation was unavailable"
     if not os.path.exists(shot):
         return False, 'no frame saved'
     colours = Image.open(shot).convert('RGB').getcolors(1 << 20)
@@ -79,6 +85,8 @@ def main():
     ap.add_argument('--jobs', type=int, default=1, help='independent hidden players')
     ap.add_argument("--enhanced", action="store_true")
     ap.add_argument("--vista", action="store_true")
+    ap.add_argument("--relief", action="store_true")
+    ap.add_argument("--wide", action="store_true")
     ap.add_argument("--packs", type=str)
     ap.add_argument("--foley", action="store_true")
     ap.add_argument("--mute-music", action="store_true")
