@@ -53,6 +53,7 @@ private:
     struct Voice {
         int sample;
         double pos;
+        Foley::Source source;
     };
     static constexpr int kMaxSamples = 24;
     std::vector<Sample> samples_;

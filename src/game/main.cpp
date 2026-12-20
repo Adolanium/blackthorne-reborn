@@ -54,7 +54,7 @@ public:
 
     void present(const bt::Image& frame, bool flip = true, bool upload = true) {
         const bt::Image* image = &frame;
-        if (filter == Filter::Smooth) {
+        if (filter == Filter::Smooth && frame.height < 4 * bt::Renderer::kScreenHeight) {
             if (upload) {
                 bt::scale2x(frame, x2_);
                 if (frame.height == bt::Renderer::kScreenHeight) bt::scale2x(x2_, x4_);
@@ -68,7 +68,7 @@ public:
         SDL_GetCurrentRenderOutputSize(sdl_, &ww, &wh);
         const int whole = std::max(1, std::min(ww / frame.width, wh / frame.height));
         SDL_FRect dst;
-        if (filter == Filter::Pixel) {
+        if (filter == Filter::Pixel && ww >= frame.width && wh >= frame.height) {
             dst = {static_cast<float>((ww - frame.width * whole) / 2), static_cast<float>((wh - frame.height * whole) / 2),
                    static_cast<float>(frame.width * whole), static_cast<float>(frame.height * whole)};
         } else {
@@ -135,6 +135,7 @@ struct Settings {
     Filter filter = Filter::Sharp;
     bool wide = false;
     bool enhanced = true;
+    bool vista = false;
     bool flashes = true;
     bool shake = true;
     bool foley = true;
@@ -171,6 +172,8 @@ Settings load_settings(const std::filesystem::path& path) {
             s.soundfont = line.substr(10);
         } else if (line.rfind("enhanced=", 0) == 0) {
             s.enhanced = std::atoi(line.c_str() + 9) != 0;
+        } else if (line.rfind("vista=", 0) == 0) {
+            s.vista = std::atoi(line.c_str() + 6) != 0;
         } else if (line.rfind("flashes=", 0) == 0) {
             s.flashes = std::atoi(line.c_str() + 8) != 0;
         } else if (line.rfind("shake=", 0) == 0) {
@@ -207,7 +210,7 @@ Settings load_settings(const std::filesystem::path& path) {
 void save_settings(const std::filesystem::path& path, const Settings& s) {
     std::ofstream out(path);
     out << "filter=" << static_cast<int>(s.filter) << "\nwidescreen=" << (s.wide ? 1 : 0) << "\nsoundfont=" << s.soundfont
-        << "\nenhanced=" << s.enhanced << "\nflashes=" << s.flashes << "\nshake=" << s.shake
+        << "\nenhanced=" << s.enhanced << "\nvista=" << s.vista << "\nflashes=" << s.flashes << "\nshake=" << s.shake
         << "\nfoley=" << s.foley << "\neffects=" << s.effects << "\nmusic=" << s.music << "\nambience=" << s.ambience
         << '\n';
     for (const bt::Binding& b : s.bindings) {
@@ -223,7 +226,7 @@ void save_settings(const std::filesystem::path& path, const Settings& s) {
 int main(int argc, char** argv) {
     std::filesystem::path data_path = kDefaultData;
     int wide_arg = -1, filter_arg = -1, level_arg = 0, width = bt::Renderer::kScreenWidth * 4, height = bt::Renderer::kScreenHeight * 4;
-    int enhanced_arg = -1, flashes_arg = -1, shake_arg = -1;
+    int enhanced_arg = -1, vista_arg = -1, flashes_arg = -1, shake_arg = -1;
     int foley_arg = -1, music_arg = -1, effects_arg = -1, ambience_arg = -1;
     std::filesystem::path packs;
     bt::Playback playback;
@@ -233,6 +236,7 @@ int main(int argc, char** argv) {
         const char* next = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--filter") filter_arg = std::atoi(next), ++i;
         else if (a == "--enhanced") enhanced_arg = std::atoi(next), ++i;
+        else if (a == "--vista") vista_arg = std::atoi(next), ++i;
         else if (a == "--flashes") flashes_arg = std::atoi(next), ++i;
         else if (a == "--shake") shake_arg = std::atoi(next), ++i;
         else if (a == "--foley") foley_arg = std::atoi(next), ++i;
@@ -298,6 +302,8 @@ int main(int argc, char** argv) {
     Settings settings = playback.active() ? Settings{} : load_settings(settings_path);
     // Keep scripted comparisons on the reference path unless requested.
     if (playback.active()) settings.enhanced = false;
+    if (vista_arg >= 0) settings.vista = vista_arg != 0;
+    if (vista_arg > 0) settings.enhanced = true;
     if (enhanced_arg >= 0) settings.enhanced = enhanced_arg != 0;
     if (flashes_arg >= 0) settings.flashes = flashes_arg != 0;
     if (shake_arg >= 0) settings.shake = shake_arg != 0;
@@ -307,6 +313,8 @@ int main(int argc, char** argv) {
     }
     bt::EnhancedRenderer enhanced(renderer);
     enhanced.flashes = settings.flashes;
+    enhanced.vista = settings.vista;
+    const unsigned vistas = settings.vista ? enhanced.load_vistas(packs / "vista") : 0;
     const auto material_count = enhanced.materials.load(packs / "strata");
     if (playback.active()) settings.foley = false;
     if (foley_arg >= 0) settings.foley = foley_arg != 0;
@@ -322,7 +330,8 @@ int main(int argc, char** argv) {
     if (!playback.active()) audio.open();
     if (!playback.route.empty() && !playback.resume) {
         std::ofstream report(playback.route / "session.txt");
-        report << "SDL " << SDL_GetRendererName(sdl) << ", " << (settings.enhanced ? "enhanced" : "classic")
+        report << "SDL " << SDL_GetRendererName(sdl) << ", " << (settings.enhanced ? (settings.vista ? "vista" : "enhanced") : "classic")
+               << ", vistas " << vistas << "/4"
                << ", materials " << material_count << "/4, foley " << (settings.foley ? "on" : "off")
                << ", layers " << layer_count << "/5, SoundFont " << (music.using_soundfont() ? "loaded" : "unavailable")
                << ", music " << settings.music << "%\n";
@@ -428,12 +437,22 @@ int main(int argc, char** argv) {
                 save_settings(settings_path, settings);
                 SDL_SetWindowTitle(window, settings.foley ? "Blackthorne Reborn - enhanced sound" : "Blackthorne Reborn - classic sound");
             }
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F4) {
+                settings.vista = !settings.enhanced || !settings.vista;
+                settings.enhanced = true;
+                enhanced.vista = settings.vista;
+                if (settings.vista) enhanced.load_vistas(packs / "vista");
+                dirty = true;
+                save_settings(settings_path, settings);
+                SDL_SetWindowTitle(window, settings.vista ? "Blackthorne Reborn - Vista" : "Blackthorne Reborn - enhanced");
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F6) {
                 settings.enhanced = !settings.enhanced;
                 enhanced.reset();
                 dirty = true;
                 save_settings(settings_path, settings);
-                SDL_SetWindowTitle(window, settings.enhanced ? "Blackthorne Reborn - enhanced" : "Blackthorne Reborn - classic");
+                SDL_SetWindowTitle(window, !settings.enhanced ? "Blackthorne Reborn - classic" :
+                                   settings.vista ? "Blackthorne Reborn - Vista" : "Blackthorne Reborn - enhanced");
             }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F8) {
                 display->filter = static_cast<Filter>((static_cast<int>(display->filter) + 1) % static_cast<int>(Filter::Count));

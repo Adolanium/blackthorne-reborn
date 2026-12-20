@@ -49,8 +49,12 @@ add_library(btrender STATIC
     src/render/filters.cpp
     src/render/enhanced.cpp
     src/render/materials.cpp
+    src/render/ink.cpp
+    src/render/vista.cpp
+    src/render/actors_hd.cpp
 )
-target_link_libraries(btrender PUBLIC btengine)
+find_package(Threads REQUIRED)
+target_link_libraries(btrender PUBLIC btengine PRIVATE SDL3::SDL3-static Threads::Threads)
 
 add_library(btaudio STATIC src/audio/audio.cpp src/audio/music.cpp src/audio/foley.cpp)
 target_link_libraries(btaudio PUBLIC btengine SDL3::SDL3-static)
@@ -133,3 +137,13 @@ set_tests_properties(enhanced PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(btcontroltests tests/controls_tests.cpp)
 target_link_libraries(btcontroltests PRIVATE btengine SDL3::SDL3-static)
 add_test(NAME controls COMMAND btcontroltests)
+
+add_executable(btinktests tests/ink_tests.cpp)
+target_link_libraries(btinktests PRIVATE btrender)
+add_test(NAME ink COMMAND btinktests)
+
+add_executable(btvistatests tests/vista_tests.cpp)
+target_link_libraries(btvistatests PRIVATE btrender SDL3::SDL3-static)
+add_test(NAME vista COMMAND btvistatests
+         "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")
+set_tests_properties(vista PROPERTIES SKIP_RETURN_CODE 77)

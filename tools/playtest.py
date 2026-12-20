@@ -49,6 +49,8 @@ def run(game, args, extra, name):
     if os.path.exists(shot):
         os.remove(shot)
     cmd = [game, os.path.join(args.data_dir, 'DATA.DAT'), '--ticks', str(args.frames), '--size', '640x480', '--shot', shot] + extra
+    if args.vista:
+        cmd += ["--vista", "1"]
     if args.enhanced:
         cmd += ["--enhanced", "1"]
     if args.foley:
@@ -76,10 +78,12 @@ def main():
     ap.add_argument('--frames', type=int, default=4000)
     ap.add_argument('--jobs', type=int, default=1, help='independent hidden players')
     ap.add_argument("--enhanced", action="store_true")
+    ap.add_argument("--vista", action="store_true")
     ap.add_argument("--packs", type=str)
     ap.add_argument("--foley", action="store_true")
     ap.add_argument("--mute-music", action="store_true")
     args = ap.parse_args()
+    args.game = os.path.normpath(args.game)
     os.makedirs(args.work, exist_ok=True)
     inputs = ['400-403:1', '600-603:1'] + schedule(1, 800, args.frames)
     cases = [('boot', ['--input', ','.join(inputs)])]

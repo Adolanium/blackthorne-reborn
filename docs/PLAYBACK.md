@@ -45,6 +45,13 @@ counts in `session.txt`.
     python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/fallback --enhanced --foley --packs out/empty
     python tools/playtest.py build/Release/blackthorne.exe "<game>" out/levels --jobs 4 --enhanced --foley
 
+To exercise the four-times path, use `--vista` in place of `--enhanced`
+in either script. Use `--vista --foley` to include spatial effects. The
+session log lists the number of loaded region plates. With a pack and
+without one, the playback trace should show the same positions and timing
+in refresh counts. Timings in microseconds depend on the system. The 4:3
+route writes 480 uncompressed 1280×960 frames, about 2.2 GiB per recording.
+
 The optional video command uses FFmpeg with H.264 and AAC. It encodes
 the native frames in presentation order. Use the PNGs for output-size
 checks. Without a SoundFont, offline playback still renders samples and

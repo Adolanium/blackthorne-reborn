@@ -16,6 +16,8 @@ public:
 
     Materials materials;
     bool flashes = true;
+    bool vista = false;
+    unsigned load_vistas(const std::filesystem::path& directory);
 
     void reset();
     void tick(const Game& game);
@@ -43,8 +45,17 @@ private:
     void dim_sides(Image& out) const;
     void draw_dust(Image& out, const Machine& m);
 
+    void map_depth(const Machine& m, int area);
+    void draw_vista(const Scene& scene, Image& out, int level, const RenderOptions& opt);
+    void draw_particles(Image& out, const Machine& m, int phase, int intensity) const;
+
+    void refine_actors(Image& out, int intensity) const;
+
     const Renderer& base_;
-    Image native_;
+    std::vector<int> cells_;
+    std::vector<std::uint8_t> depth_;
+    Image native_, panel_, sill_;
+    std::array<Image, Materials::names.size()> vistas_;
     Renderer::Layers layers_{};
     int width_ = 0;
     std::vector<Light> lights_;
