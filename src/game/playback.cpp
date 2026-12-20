@@ -67,6 +67,18 @@ void Playback::begin_frame() {
     if (!epoch_) epoch_ = start_;
 }
 
+// Wait after composing, so held frames and newly drawn frames have the same
+// deadline. Do not charge deliberate waiting to the work counter.
+void Playback::wait_for_present() {
+    if (!pace) return;
+    const auto due = epoch_ + (frames_ + 1) * 1000000000ull / 60;
+    const auto time = SDL_GetTicksNS();
+    if (due > time) {
+        SDL_DelayPrecise(due - time);
+        start_ += SDL_GetTicksNS() - time;
+    }
+}
+
 void Playback::presented(const Game& game, int tick, int pass) {
     const auto now = SDL_GetTicksNS();
     const auto& m = game.machine();
@@ -76,11 +88,6 @@ void Playback::presented(const Game& game, int tick, int pass) {
             << m.ds.field(field::kY, 0) << ',' << (m.cell(62, 19) >> 10) << ',' << game.can_save() << '\n';
     previous_ = now;
     ++frames_;
-    if (pace) {
-        const auto due = epoch_ + frames_ * 1000000000ull / 60;
-        const auto time = SDL_GetTicksNS();
-        if (due > time) SDL_DelayPrecise(due - time);
-    }
 }
 
 void Playback::capture(SDL_Renderer* sdl, Image& frame, int tick) const {

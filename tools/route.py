@@ -57,8 +57,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--pace", action="store_true", help="pace presentations at 60 Hz")
     mode.add_argument("--record", action="store_true", help="capture native frames and selected output frames")
+    parser.add_argument("--enhanced", action="store_true")
+    parser.add_argument("--packs", type=str)
     args = parser.parse_args()
     command = [args.game, args.data, "--size", args.size, "--route", args.work]
+    if args.enhanced:
+        command += ["--enhanced", "1"]
+    if args.packs:
+        command += ["--packs", args.packs]
     peak = run(command + (["--record"] if args.record else ["--pace"] if args.pace else []))
     rows = read(args.work / "frames.csv")
     ticks = {row["tick"]: row for row in rows if row["pass"] == 0}

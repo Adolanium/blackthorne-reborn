@@ -25,6 +25,7 @@ public:
     void input(Game& game, int tick) const;
     void checkpoint(const Game& game, int tick) const;
     void begin_frame();
+    void wait_for_present();
     void presented(const Game& game, int tick, int pass);
     void capture(SDL_Renderer* sdl, Image& frame, int tick) const;
     void finish();

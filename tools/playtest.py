@@ -48,6 +48,10 @@ def run(game, args, extra, name):
     if os.path.exists(shot):
         os.remove(shot)
     cmd = [game, os.path.join(args.data_dir, 'DATA.DAT'), '--ticks', str(args.frames), '--size', '640x480', '--shot', shot] + extra
+    if args.enhanced:
+        cmd += ["--enhanced", "1"]
+    if args.packs:
+        cmd += ["--packs", args.packs]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         return False, 'exit code %d %s' % (r.returncode, r.stderr.strip()[:200])
@@ -65,6 +69,8 @@ def main():
     ap.add_argument('data_dir')
     ap.add_argument('work')
     ap.add_argument('--frames', type=int, default=4000)
+    ap.add_argument("--enhanced", action="store_true")
+    ap.add_argument("--packs", type=str)
     args = ap.parse_args()
     os.makedirs(args.work, exist_ok=True)
     failures = 0

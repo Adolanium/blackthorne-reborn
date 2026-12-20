@@ -1,9 +1,8 @@
 # Blackthorne Reborn
 
 A from-scratch reimplementation of the Blackthorne (PC DOS, 1994) engine that
-reads the original `DATA.DAT`, aiming for modern rendering (widescreen,
-high-resolution output, smooth scaling, shaders), modern input and modern
-saves.
+reads the original `DATA.DAT` and `BTHORNE.EXE`. It supports classic and
+enhanced rendering, widescreen, gamepads and quick saves.
 
 No game data is included. You need your own copy of the game (it was released
 as a free Blizzard Classics download in 2013).
@@ -18,6 +17,8 @@ Entertainment. Blackthorne and all game assets are Blizzard's property.
 - `docs/vm/`: the actor script VM (interpreter model and opcode reference)
 - `docs/ENGINE.md`: engine architecture
 - `src/data/`: format library (archive, LZSS, levels, tiles, sprites)
+- `src/game/`: SDL3 player, input, settings and scripted playback
+- `src/render/`: reference rendering, optional lighting and materials
 - `src/viewer/`: SDL3 level and sprite viewer
 - `tools/`: Python extraction and inspection scripts
 - `re/`: local analysis workspace (game binary, IDA database and listing are git-ignored)
@@ -64,12 +65,19 @@ Space jumps, D runs, S draws/holsters the gun, E uses an item, [ and ] cycle
 the inventory, Enter confirms, Esc opens the menu, P asks to give up. F11
 toggles fullscreen, F5 quick-saves and F9 quick-loads.
 
+F6 switches between enhanced and classic graphics without restarting the
+level. Enhanced mode starts enabled in interactive play. It uses the same
+actor frames, maps, occluders and camera positions, with local light, contact
+shadows and textures at twice the native resolution. Set `flashes=0` to reduce
+explosion tints and additional light bursts in enhanced mode, or `shake=0`
+to disable screen shake in either mode. The original effect sprites remain.
+
 F8 cycles the display filter, and the choice is remembered:
 
 - **Sharp** (default) fills the window. Pixels are scaled by whole numbers
   first, so only the last fraction is blended.
 - **Pixel perfect** uses whole-number scaling only.
-- **Smooth** runs Scale2x twice to round off the pixel staircases.
+- **Smooth** scales to four times the original resolution with Scale2x.
 - **CRT** adds scanlines.
 
 F7 toggles widescreen (432x240). The extra columns show the neighbouring
@@ -79,6 +87,11 @@ awake, because the game still only spawns the screen you are on.
 Settings live in `settings.ini` in `%APPDATA%/Adolanium/BlackthorneReborn`,
 written on first run. Keys can be remapped there with SDL key names, and
 several keys can share an action, for example `key.jump=Space,Left Ctrl`.
+
+The settings file also accepts `enhanced=0` for classic graphics. Use
+`--enhanced 0|1`, `--flashes 0|1`, `--shake 0|1` and `--packs <directory>`
+on the command line. [Local materials](docs/VISUALS.md) are optional.
+[Scripted playback](docs/PLAYBACK.md) defaults to classic graphics.
 
 ### Music
 
@@ -98,9 +111,7 @@ starts a level directly, for example `--level C1`.
 Gamepads work too: d-pad or left stick to move, A jump, X fire, Y draw or
 holster, B use item, LB/RB cycle items, RT run, LT shoot backward, Start
 confirms and Back opens the menu.
-Sound effects play through SDL; music and MIDI effects use the General MIDI
-versions of the songs on the system MIDI synthesizer (Windows), as Blizzard's
-2013 release did. The HUD is not implemented yet.
+The inventory and bottom bar use the original HUD layout.
 
 ## Level viewer
 

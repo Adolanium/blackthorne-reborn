@@ -29,34 +29,58 @@ art: an indexed (palette-aware) replacement keeps these effects working for
 free. A plain RGB replacement has to reapply them, for example by tinting
 with the ratio between the current palette and the base palette at ds:4A12h.
 
-## Suggested shape for enhanced art
+## Enhanced rendering
 
-- **Keep the classic path.** Leave `Renderer` as the reference.
-  `screencheck.py` keeps it identical to the original. Add an enhanced
-  renderer next to it and choose between them in settings, the way
-  widescreen and the filters work.
-- **Key replacements by content.** Key each image by a hash of the original
-  pixels: an 8x8 tile's 64 bytes plus its mask, or a sprite frame's pixels
-  and size. Then a replacement follows the artwork wherever the game uses
-  it, across levels, flips and palette rows. Fall back to the original
-  pixels when no replacement exists, so packs can be partial.
-- **Draw at a higher scale.** Draw replacements at k times the resolution
-  (for example 4x: 1280x960) into the same layer order the classic renderer
-  uses: background, sprite priorities, bit-3 tiles, text, HUD. Sprites are
-  positioned from the same part x/y, so motion stays identical.
-- **Store packs outside the repository.** Packs are derived from the
-  original art: never commit them. Load them from the settings folder (for
-  example `%APPDATA%/Adolanium/BlackthorneReborn/packs/<name>/`) or a
-  git-ignored `packs/` folder.
-- **Getting the originals.** `btviewer` and `tools/sprites.py` can dump the
-  original tiles and sprite frames to feed an image model. Keep the dumps in
-  `extracted/` or `out/` (git-ignored).
+F6 switches renderers. The reference renderer can record which layer won
+each playfield pixel during the actual draw. This retains sprite priority,
+repainted cells, text masks and foreground occlusion. The enhanced pass
+samples separate world coordinates for distant and near surfaces. It copies
+the HUD and text on whole pixel boundaries. The actor frames, animation
+pivots, hitboxes and input windows stay in the game.
 
-## Checking nothing broke
+The displayed page drives light, even when a sound event arrives one tick
+earlier. Flash, impact and debris ages advance only when the simulation
+steps. The display reuses uploaded textures between ticks. Room changes
+and quick loads discard pending particles. Widescreen dimming ramps down
+over the first 24 native pixels outside the active room.
 
-- Gameplay: `tools/emu/check.py` must still report 0 of 21 levels diverged.
-  The renderer cannot change game state, but anything that touches
-  `src/engine` must keep this.
-- The classic look: `tools/emu/screencheck.py` must stay identical.
-- The real game: `tools/playtest.py` runs every level headless, with the
-  enhanced path switched on too.
+## Local materials
+
+The executable looks in `packs/strata/` next to itself. Pass `--packs packs`
+to load a working copy from the repository's ignored directory. No original
+data, derived graphics, sound, packs or screenshots belong in Git.
+
+| Levels | Area | Local file |
+| --- | --- | --- |
+| C0-C4 | Mine | mine.btm |
+| CC-CF | Forest | forest.btm |
+| DA-DD | Waste | waste.btm |
+| EC-F0 | Keep | keep.btm |
+
+Each map supplies relief at two samples per original pixel. The live palette
+provides colour, fades and animation. A missing or invalid map falls back to
+a built-in texture for that region. Titles and interludes keep the original
+composition. A texture describes a region, so it can also affect details
+such as water or sky that share its layer.
+
+To make a local pack, provide an opaque, square PNG atlas with four equal
+cells in the table's order, left to right then top to bottom. Use seamless
+surface detail without baked lighting, props, characters or openings.
+
+```
+build/Release/btmaterials.exe atlas.png packs/strata 256
+```
+
+The optional side length is 128, 256 (default) or 512. The importer trims
+cell borders and blends opposite edges over one eighth of the map. The
+eight-byte header holds `BTM1`, log2(side) and three zero bytes. The rest
+is one luminance byte per sample, row major. Map origins are (0, 0) in
+their respective planes. Materials wrap on both axes.
+
+## Verification
+
+Run CTest for the material importer format, missing packs, layer masks,
+flash settings, held frames and controls. Use [the playback route](PLAYBACK.md)
+with `--enhanced --record` for a motion comparison and `--pace` separately
+for timing. Use the [reference suite](ACCURACY.md) to verify the classic
+screen and game state across all levels.

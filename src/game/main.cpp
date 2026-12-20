@@ -19,7 +19,9 @@
 #include "audio/audio.h"
 #include "data/archive.h"
 #include "engine/game.h"
+#include "game/controls.h"
 #include "game/playback.h"
+#include "render/enhanced.h"
 #include "render/filters.h"
 #include "render/renderer.h"
 
@@ -32,33 +34,6 @@ constexpr const char* kDefaultData = "C:/Program Files (x86)/Blizzard Classics/B
 double frame_seconds(const bt::Game& game) {
     const int retraces = game.frame_retraces();
     return (retraces >= 1 && retraces <= 8 ? retraces : 2) / 60.0;
-}
-
-// Gamepad layout: d-pad / left stick move, A jump, X fire, Y draw/holster,
-// B use item, LB/RB cycle items, RT run, LT shoot backward, Start = Enter,
-// Back = Esc.
-std::uint16_t read_gamepad(SDL_Gamepad* pad) {
-    using G = bt::Game;
-    if (!pad) return 0;
-    auto button = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
-    const int lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-    constexpr int kDead = 12000;
-    std::uint16_t bits = 0;
-    if (button(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -kDead) bits |= G::kLeft;
-    if (button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > kDead) bits |= G::kRight;
-    if (button(SDL_GAMEPAD_BUTTON_DPAD_UP) || ly < -kDead) bits |= G::kUp;
-    if (button(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || ly > kDead) bits |= G::kDown;
-    if (button(SDL_GAMEPAD_BUTTON_SOUTH)) bits |= G::kJump;
-    if (button(SDL_GAMEPAD_BUTTON_WEST)) bits |= G::kFire;
-    if (button(SDL_GAMEPAD_BUTTON_NORTH)) bits |= G::kGun;
-    if (button(SDL_GAMEPAD_BUTTON_EAST)) bits |= G::kUseItem;
-    if (button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) bits |= G::kItemPrev;
-    if (button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) bits |= G::kItemNext;
-    if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) bits |= G::kRun;
-    if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) bits |= G::kShootBack;
-    if (button(SDL_GAMEPAD_BUTTON_START)) bits |= G::kEnter;
-    if (button(SDL_GAMEPAD_BUTTON_BACK)) bits |= G::kEscape;
-    return bits;
 }
 
 // How the 320x240 frame reaches the window (F8 cycles).
@@ -82,9 +57,9 @@ public:
         if (filter == Filter::Smooth) {
             if (upload) {
                 bt::scale2x(frame, x2_);
-                bt::scale2x(x2_, x4_);
+                if (frame.height == bt::Renderer::kScreenHeight) bt::scale2x(x2_, x4_);
             }
-            image = &x4_;
+            image = frame.height == bt::Renderer::kScreenHeight ? &x4_ : &x2_;
         }
         source_ = fit(source_, image->width, image->height, SDL_TEXTUREACCESS_STREAMING);
         if (upload) SDL_UpdateTexture(source_, nullptr, image->pixels.data(), image->width * 4);
@@ -104,7 +79,7 @@ public:
         SDL_Texture* shown = source_;
         if (filter == Filter::Smooth) {
             SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_LINEAR);
-        } else if (filter == Filter::Pixel) {
+        } else if (filter == Filter::Pixel || (frame.width * whole == dst.w && frame.height * whole == dst.h)) {
             SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_NEAREST);
         } else {
             SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_NEAREST);
@@ -121,7 +96,7 @@ public:
         SDL_SetRenderDrawColor(sdl_, 0, 0, 0, 255);
         SDL_RenderClear(sdl_);
         SDL_RenderTexture(sdl_, shown, nullptr, &dst);
-        if (filter == Filter::Crt) scanlines(dst, frame.height);
+        if (filter == Filter::Crt) scanlines(dst, bt::Renderer::kScreenHeight);
         if (flip) SDL_RenderPresent(sdl_);
     }
 
@@ -151,44 +126,6 @@ private:
     std::vector<SDL_FRect> rects_;
 };
 
-// Keyboard bindings: settings.ini can override them with lines such as
-// "key.jump=Space,Left Ctrl" (SDL key names, several keys per action).
-struct Binding {
-    const char* name;
-    std::uint16_t bit;
-    std::vector<SDL_Scancode> keys;
-};
-
-std::vector<Binding> default_bindings() {
-    using G = bt::Game;
-    return {
-        {"left", G::kLeft, {SDL_SCANCODE_LEFT}},
-        {"right", G::kRight, {SDL_SCANCODE_RIGHT}},
-        {"up", G::kUp, {SDL_SCANCODE_UP}},
-        {"down", G::kDown, {SDL_SCANCODE_DOWN}},
-        {"fire", G::kFire, {SDL_SCANCODE_F}},
-        {"shoot_back", G::kShootBack, {SDL_SCANCODE_R}},
-        {"jump", G::kJump, {SDL_SCANCODE_SPACE}},
-        {"run", G::kRun, {SDL_SCANCODE_D}},
-        {"gun", G::kGun, {SDL_SCANCODE_S}},
-        {"use_item", G::kUseItem, {SDL_SCANCODE_E}},
-        {"item_prev", G::kItemPrev, {SDL_SCANCODE_LEFTBRACKET}},
-        {"item_next", G::kItemNext, {SDL_SCANCODE_RIGHTBRACKET}},
-        {"enter", G::kEnter, {SDL_SCANCODE_RETURN}},
-        {"menu", G::kEscape, {SDL_SCANCODE_ESCAPE}},
-        {"give_up", G::kPause, {SDL_SCANCODE_P}},
-    };
-}
-
-std::uint16_t read_controls(const std::vector<Binding>& bindings) {
-    const bool* k = SDL_GetKeyboardState(nullptr);
-    std::uint16_t bits = 0;
-    for (const Binding& b : bindings)
-        for (SDL_Scancode key : b.keys)
-            if (k[key]) bits |= b.bit;
-    return bits;
-}
-
 void fail(const std::string& message) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Blackthorne Reborn", message.c_str(), nullptr);
 }
@@ -197,8 +134,11 @@ void fail(const std::string& message) {
 struct Settings {
     Filter filter = Filter::Sharp;
     bool wide = false;
+    bool enhanced = true;
+    bool flashes = true;
+    bool shake = true;
     std::string soundfont;  // empty: the first .sf2 in the settings folder or next to the game
-    std::vector<Binding> bindings = default_bindings();
+    std::vector<bt::Binding> bindings = bt::default_bindings();
 };
 
 // The SoundFont for the music: the configured one, else the first .sf2 found
@@ -227,11 +167,17 @@ Settings load_settings(const std::filesystem::path& path) {
             if (f >= 0 && f < static_cast<int>(Filter::Count)) s.filter = static_cast<Filter>(f);
         } else if (line.rfind("soundfont=", 0) == 0) {
             s.soundfont = line.substr(10);
+        } else if (line.rfind("enhanced=", 0) == 0) {
+            s.enhanced = std::atoi(line.c_str() + 9) != 0;
+        } else if (line.rfind("flashes=", 0) == 0) {
+            s.flashes = std::atoi(line.c_str() + 8) != 0;
+        } else if (line.rfind("shake=", 0) == 0) {
+            s.shake = std::atoi(line.c_str() + 6) != 0;
         } else if (line.rfind("widescreen=", 0) == 0) {
             s.wide = std::atoi(line.c_str() + 11) != 0;
         } else if (line.rfind("key.", 0) == 0 && line.find('=') != std::string::npos) {
             const std::string name = line.substr(4, line.find('=') - 4);
-            for (Binding& b : s.bindings) {
+            for (bt::Binding& b : s.bindings) {
                 if (name != b.name) continue;
                 std::vector<SDL_Scancode> keys;
                 std::string list = line.substr(line.find('=') + 1);
@@ -251,8 +197,9 @@ Settings load_settings(const std::filesystem::path& path) {
 void save_settings(const std::filesystem::path& path, const Settings& s) {
     std::ofstream out(path);
     out << "filter=" << static_cast<int>(s.filter) << "\nwidescreen=" << (s.wide ? 1 : 0) << "\nsoundfont=" << s.soundfont
+        << "\nenhanced=" << s.enhanced << "\nflashes=" << s.flashes << "\nshake=" << s.shake
         << '\n';
-    for (const Binding& b : s.bindings) {
+    for (const bt::Binding& b : s.bindings) {
         out << "key." << b.name << '=';
         for (std::size_t i = 0; i < b.keys.size(); ++i) out << (i ? "," : "") << SDL_GetScancodeName(b.keys[i]);
         out << '\n';
@@ -265,12 +212,18 @@ void save_settings(const std::filesystem::path& path, const Settings& s) {
 int main(int argc, char** argv) {
     std::filesystem::path data_path = kDefaultData;
     int wide_arg = -1, filter_arg = -1, level_arg = 0, width = bt::Renderer::kScreenWidth * 4, height = bt::Renderer::kScreenHeight * 4;
+    int enhanced_arg = -1, flashes_arg = -1, shake_arg = -1;
+    std::filesystem::path packs;
     bt::Playback playback;
     std::string input_spec, keys_spec;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const char* next = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--filter") filter_arg = std::atoi(next), ++i;
+        else if (a == "--enhanced") enhanced_arg = std::atoi(next), ++i;
+        else if (a == "--flashes") flashes_arg = std::atoi(next), ++i;
+        else if (a == "--shake") shake_arg = std::atoi(next), ++i;
+        else if (a == "--packs") packs = next, ++i;
         else if (a == "--wide") wide_arg = std::atoi(next), ++i;
         else if (a == "--level") level_arg = static_cast<int>(std::strtol(next, nullptr, 16)), ++i;
         else if (a == "--ticks") playback.ticks = std::atoi(next), ++i;
@@ -327,6 +280,21 @@ int main(int argc, char** argv) {
         return 1;
     SDL_SetRenderVSync(sdl, playback.active() ? 0 : 1);
     Settings settings = playback.active() ? Settings{} : load_settings(settings_path);
+    // Keep scripted comparisons on the reference path unless requested.
+    if (playback.active()) settings.enhanced = false;
+    if (enhanced_arg >= 0) settings.enhanced = enhanced_arg != 0;
+    if (flashes_arg >= 0) settings.flashes = flashes_arg != 0;
+    if (shake_arg >= 0) settings.shake = shake_arg != 0;
+    if (packs.empty()) {
+        const char* base = SDL_GetBasePath();
+        packs = std::filesystem::path(base ? base : "") / "packs";
+    }
+    bt::EnhancedRenderer enhanced(renderer);
+    enhanced.flashes = settings.flashes;
+    const auto material_count = enhanced.materials.load(packs / "strata");
+    if (!playback.route.empty())
+        std::printf("renderer %s, materials %u/4, SDL %s\n", settings.enhanced ? "enhanced" : "classic",
+                    material_count, SDL_GetRendererName(sdl));
     audio.open();  // the game runs silently if there is no audio device
     if (music.open(find_soundfont(settings, settings_path.parent_path()))) audio.music = &music;
     auto display = std::make_unique<Display>(sdl);
@@ -335,6 +303,11 @@ int main(int argc, char** argv) {
     display->filter = settings.filter;
     bt::RenderOptions render_opt;
     render_opt.extra = settings.wide ? bt::kWideExtra : 0;
+    render_opt.shake = settings.shake;
+    auto draw = [&](bt::Image& frame) {
+        if (settings.enhanced) enhanced.render_screen(*game, frame, render_opt);
+        else renderer.render_screen(*game, frame, render_opt);
+    };
     // What the game asks of the host after a tick: sounds and music, saving
     // the level password, quitting. Returns false when the game quits.
     auto handle_events = [&]() {
@@ -349,6 +322,7 @@ int main(int argc, char** argv) {
             }
             audio.handle(ev, game->machine().ds);
         }
+        if (settings.enhanced) enhanced.tick(*game);
         game->vm().events().clear();
         return keep_running;
     };
@@ -363,7 +337,7 @@ int main(int argc, char** argv) {
                 game->tick();
                 const bool running = handle_events();
                 playback.checkpoint(*game, tick);
-                renderer.render_screen(*game, frame, render_opt);
+                draw(frame);
                 const int passes = profile ? std::clamp(game->frame_retraces(), 1, 8) : 1;
                 for (int pass = 0; pass < passes; ++pass) {
                     if (pass) playback.begin_frame();
@@ -371,6 +345,7 @@ int main(int argc, char** argv) {
                     if (!pass && (profile || !running || tick + 1 == playback.ticks))
                         playback.capture(sdl, frame, tick);
                     if (profile) {
+                        playback.wait_for_present();
                         if (!SDL_RenderPresent(sdl)) throw std::runtime_error(SDL_GetError());
                         playback.presented(*game, tick, pass);
                     }
@@ -405,6 +380,13 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F11)
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F6) {
+                settings.enhanced = !settings.enhanced;
+                enhanced.reset();
+                dirty = true;
+                save_settings(settings_path, settings);
+                SDL_SetWindowTitle(window, settings.enhanced ? "Blackthorne Reborn - enhanced" : "Blackthorne Reborn - classic");
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F8) {
                 display->filter = static_cast<Filter>((static_cast<int>(display->filter) + 1) % static_cast<int>(Filter::Count));
                 dirty = true;
@@ -432,7 +414,11 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && (e.key.key == SDLK_F5 || e.key.key == SDLK_F9)) {
                 try {
                     if (e.key.key == SDLK_F5) game->save_state(save_path);
-                    else { game->load_state(save_path); dirty = true; }
+                    else {
+                        game->load_state(save_path);
+                        enhanced.reset();
+                        dirty = true;
+                    }
                     SDL_SetWindowTitle(window, e.key.key == SDLK_F5 ? "Blackthorne Reborn - saved" : "Blackthorne Reborn - loaded");
                 } catch (const std::exception& ex) {
                     SDL_SetWindowTitle(window, (std::string("Blackthorne Reborn - ") + ex.what()).c_str());
@@ -444,7 +430,7 @@ int main(int argc, char** argv) {
         last = now;
         for (int steps = 0; acc >= frame_seconds(*game) && steps < 5; ++steps) {
             acc -= frame_seconds(*game);
-            game->set_input(static_cast<std::uint16_t>(read_controls(settings.bindings) | read_gamepad(pad)));
+            game->set_input(static_cast<std::uint16_t>(bt::read_controls(settings.bindings, SDL_GetKeyboardState(nullptr)) | bt::read_gamepad(pad)));
             try {
                 game->tick();
             } catch (const std::exception& ex) {
@@ -457,7 +443,7 @@ int main(int argc, char** argv) {
         }
         if (acc > frame_seconds(*game) * 5) acc = 0;  // don't spiral after a stall
 
-        if (dirty) renderer.render_screen(*game, frame, render_opt);
+        if (dirty) draw(frame);
         display->present(frame, true, dirty);
         dirty = false;
     }

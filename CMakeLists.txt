@@ -44,7 +44,12 @@ add_library(btengine STATIC
 )
 target_link_libraries(btengine PUBLIC btdata)
 
-add_library(btrender STATIC src/render/renderer.cpp src/render/filters.cpp)
+add_library(btrender STATIC
+    src/render/renderer.cpp
+    src/render/filters.cpp
+    src/render/enhanced.cpp
+    src/render/materials.cpp
+)
 target_link_libraries(btrender PUBLIC btengine)
 
 add_library(btaudio STATIC src/audio/audio.cpp src/audio/music.cpp)
@@ -111,3 +116,20 @@ target_link_libraries(btmusicwav PRIVATE btaudio)
 
 add_executable(bttrace tests/trace.cpp)
 target_link_libraries(bttrace PRIVATE btrender)
+
+add_executable(btmaterials tools/materials.cpp)
+target_link_libraries(btmaterials PRIVATE btrender SDL3::SDL3-static)
+
+add_executable(btmaterialtests tests/materials_tests.cpp)
+target_link_libraries(btmaterialtests PRIVATE btrender)
+add_test(NAME materials COMMAND btmaterialtests)
+
+add_executable(btenhancedtests tests/enhanced_tests.cpp)
+target_link_libraries(btenhancedtests PRIVATE btrender)
+add_test(NAME enhanced COMMAND btenhancedtests
+         "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")
+set_tests_properties(enhanced PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(btcontroltests tests/controls_tests.cpp)
+target_link_libraries(btcontroltests PRIVATE btengine SDL3::SDL3-static)
+add_test(NAME controls COMMAND btcontroltests)

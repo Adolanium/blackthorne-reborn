@@ -41,7 +41,8 @@ adds presentation upgrades on top.
 ## Phase 3: Make it beautiful
 - [x] Widescreen viewport (wider camera over existing maps)
 - [x] Display filters: sharp, pixel perfect, Scale4x, CRT scanlines
-- [ ] Optional upscaled art pipeline (palette-aware)
-- [ ] Lighting/parallax/particle polish where it fits the art
+- [x] Optional regional material packs with palette-aware 2x rendering
+- [ ] Individual replacement tile and sprite packs
+- [x] Layer-aware materials, local lighting, contact shadows and particles
 - [x] Gamepad, rebinding, quick save
 - [x] SoundFont music (GeneralUser GS, fetched at build time)

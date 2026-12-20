@@ -30,6 +30,7 @@ struct RenderOptions {
     // show the neighbouring screens (dimmed when dim_sides is set).
     int extra = 0;
     bool dim_sides = true;
+    bool shake = true;
 };
 
 // The 432x240 widescreen layout: 56 extra columns per side.
@@ -61,12 +62,25 @@ public:
     void render_screen(const Game& game, Image& out, const RenderOptions& opt = {}) const;  // game.display()
 
 private:
+    // Optional record of which pass actually won at each playfield pixel.
+    // The enhanced path needs the same masks, dirty-cell order and camera
+    // origins as the reference image, including on partly obscured actors.
+    friend class EnhancedRenderer;
+    enum class Layer : std::uint8_t { Empty, Back, Front, BackCover, FrontCover, Sprite, Text };
+    struct Layers {
+        std::vector<Layer> pixels, tiles;
+        int x, y, back_x, back_y;
+        int screen_x, screen_y, shift;
+    };
+    void compose(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const;
+    void playfield(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const;
+
     // A map layer: cells at `layer_offset` in the map segment, `row_bytes` per row,
     // `width` x `height` cells, viewed from (cam_x, cam_y).
     void draw_layer(const Scene& scene, std::uint16_t layer_offset, int row_bytes, int width, int height, int cam_x, int cam_y,
-                    int pass, Image& out) const;
-    void draw_parts(const Scene& scene, int cam_x, int cam_y, int priority, Image& out) const;
-    void draw_text(const Scene& scene, int x0, const Image* tiles, Image& out) const;
+                    int pass, Image& out, Layer* mask, Layer layer) const;
+    void draw_parts(const Scene& scene, int cam_x, int cam_y, int priority, Image& out, Layer* mask) const;
+    void draw_text(const Scene& scene, int x0, const Image* tiles, Image& out, Layer* mask) const;
 
     void draw_hud(const Scene& scene, Image& out) const;
     void stamp(const Scene& scene, Image& out, const std::vector<std::uint8_t>& pixels, int size, int x, int y,
