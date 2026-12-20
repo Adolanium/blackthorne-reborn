@@ -137,6 +137,8 @@ struct Settings {
     bool enhanced = true;
     bool flashes = true;
     bool shake = true;
+    bool foley = true;
+    int effects = 80, music = 80, ambience = 50;
     std::string soundfont;  // empty: the first .sf2 in the settings folder or next to the game
     std::vector<bt::Binding> bindings = bt::default_bindings();
 };
@@ -173,6 +175,14 @@ Settings load_settings(const std::filesystem::path& path) {
             s.flashes = std::atoi(line.c_str() + 8) != 0;
         } else if (line.rfind("shake=", 0) == 0) {
             s.shake = std::atoi(line.c_str() + 6) != 0;
+        } else if (line.rfind("foley=", 0) == 0) {
+            s.foley = std::atoi(line.c_str() + 6) != 0;
+        } else if (line.rfind("effects=", 0) == 0) {
+            s.effects = std::clamp(std::atoi(line.c_str() + 8), 0, 100);
+        } else if (line.rfind("music=", 0) == 0) {
+            s.music = std::clamp(std::atoi(line.c_str() + 6), 0, 100);
+        } else if (line.rfind("ambience=", 0) == 0) {
+            s.ambience = std::clamp(std::atoi(line.c_str() + 9), 0, 100);
         } else if (line.rfind("widescreen=", 0) == 0) {
             s.wide = std::atoi(line.c_str() + 11) != 0;
         } else if (line.rfind("key.", 0) == 0 && line.find('=') != std::string::npos) {
@@ -198,6 +208,7 @@ void save_settings(const std::filesystem::path& path, const Settings& s) {
     std::ofstream out(path);
     out << "filter=" << static_cast<int>(s.filter) << "\nwidescreen=" << (s.wide ? 1 : 0) << "\nsoundfont=" << s.soundfont
         << "\nenhanced=" << s.enhanced << "\nflashes=" << s.flashes << "\nshake=" << s.shake
+        << "\nfoley=" << s.foley << "\neffects=" << s.effects << "\nmusic=" << s.music << "\nambience=" << s.ambience
         << '\n';
     for (const bt::Binding& b : s.bindings) {
         out << "key." << b.name << '=';
@@ -213,6 +224,7 @@ int main(int argc, char** argv) {
     std::filesystem::path data_path = kDefaultData;
     int wide_arg = -1, filter_arg = -1, level_arg = 0, width = bt::Renderer::kScreenWidth * 4, height = bt::Renderer::kScreenHeight * 4;
     int enhanced_arg = -1, flashes_arg = -1, shake_arg = -1;
+    int foley_arg = -1, music_arg = -1, effects_arg = -1, ambience_arg = -1;
     std::filesystem::path packs;
     bt::Playback playback;
     std::string input_spec, keys_spec;
@@ -223,6 +235,10 @@ int main(int argc, char** argv) {
         else if (a == "--enhanced") enhanced_arg = std::atoi(next), ++i;
         else if (a == "--flashes") flashes_arg = std::atoi(next), ++i;
         else if (a == "--shake") shake_arg = std::atoi(next), ++i;
+        else if (a == "--foley") foley_arg = std::atoi(next), ++i;
+        else if (a == "--music") music_arg = std::atoi(next), ++i;
+        else if (a == "--effects") effects_arg = std::atoi(next), ++i;
+        else if (a == "--ambience") ambience_arg = std::atoi(next), ++i;
         else if (a == "--packs") packs = next, ++i;
         else if (a == "--wide") wide_arg = std::atoi(next), ++i;
         else if (a == "--level") level_arg = static_cast<int>(std::strtol(next, nullptr, 16)), ++i;
@@ -257,8 +273,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const bt::Renderer renderer(*archive);
-    bt::Audio audio(*archive);
     bt::Music music(*archive);
+    bt::Audio audio(*archive);
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) return 1;
     SDL_Gamepad* pad = nullptr;
@@ -278,7 +294,7 @@ int main(int argc, char** argv) {
     if (!SDL_CreateWindowAndRenderer("Blackthorne Reborn", width, height,
                                      playback.active() ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE, &window, &sdl))
         return 1;
-    SDL_SetRenderVSync(sdl, playback.active() ? 0 : 1);
+    const bool vsync = SDL_SetRenderVSync(sdl, playback.active() ? 0 : 1);
     Settings settings = playback.active() ? Settings{} : load_settings(settings_path);
     // Keep scripted comparisons on the reference path unless requested.
     if (playback.active()) settings.enhanced = false;
@@ -292,11 +308,35 @@ int main(int argc, char** argv) {
     bt::EnhancedRenderer enhanced(renderer);
     enhanced.flashes = settings.flashes;
     const auto material_count = enhanced.materials.load(packs / "strata");
-    if (!playback.route.empty())
-        std::printf("renderer %s, materials %u/4, SDL %s\n", settings.enhanced ? "enhanced" : "classic",
-                    material_count, SDL_GetRendererName(sdl));
-    audio.open();  // the game runs silently if there is no audio device
-    if (music.open(find_soundfont(settings, settings_path.parent_path()))) audio.music = &music;
+    if (playback.active()) settings.foley = false;
+    if (foley_arg >= 0) settings.foley = foley_arg != 0;
+    if (music_arg >= 0) settings.music = std::min(100, music_arg);
+    if (effects_arg >= 0) settings.effects = std::min(100, effects_arg);
+    if (ambience_arg >= 0) settings.ambience = std::min(100, ambience_arg);
+    auto configure_audio = [&] {
+        audio.configure(settings.foley, settings.effects / 100.f, settings.music / 100.f, settings.ambience / 100.f);
+    };
+    const int layer_count = audio.load_pack(packs / "foley");
+    configure_audio();
+    audio.attach(music, find_soundfont(settings, settings_path.parent_path()), playback.active());
+    if (!playback.active()) audio.open();
+    if (!playback.route.empty() && !playback.resume) {
+        std::ofstream report(playback.route / "session.txt");
+        report << "SDL " << SDL_GetRendererName(sdl) << ", " << (settings.enhanced ? "enhanced" : "classic")
+               << ", materials " << material_count << "/4, foley " << (settings.foley ? "on" : "off")
+               << ", layers " << layer_count << "/5, SoundFont " << (music.using_soundfont() ? "loaded" : "unavailable")
+               << ", music " << settings.music << "%\n";
+    }
+    auto restore_audio = [&] {
+        audio.reset();
+        const auto& ds = game->machine().ds;
+        music.stop();
+        if (audio.music && ds.u16(0x386) < 8) {
+            music.load(ds.u16(0x386));
+            if (ds.u16(0x37E) && ds.u16(0x38E)) music.start();
+        }
+    };
+    if (playback.resume) restore_audio();
     auto display = std::make_unique<Display>(sdl);
     if (filter_arg >= 0 && filter_arg < static_cast<int>(Filter::Count)) settings.filter = static_cast<Filter>(filter_arg);
     if (wide_arg >= 0) settings.wide = wide_arg != 0;
@@ -322,6 +362,7 @@ int main(int argc, char** argv) {
             }
             audio.handle(ev, game->machine().ds);
         }
+        audio.update(*game);
         if (settings.enhanced) enhanced.tick(*game);
         game->vm().events().clear();
         return keep_running;
@@ -336,6 +377,7 @@ int main(int argc, char** argv) {
                 playback.input(*game, tick);
                 game->tick();
                 const bool running = handle_events();
+                playback.mix(audio, std::clamp(game->frame_retraces(), 1, 8));
                 playback.checkpoint(*game, tick);
                 draw(frame);
                 const int passes = profile ? std::clamp(game->frame_retraces(), 1, 8) : 1;
@@ -380,6 +422,12 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F11)
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F10) {
+                settings.foley = !settings.foley;
+                configure_audio();
+                save_settings(settings_path, settings);
+                SDL_SetWindowTitle(window, settings.foley ? "Blackthorne Reborn - enhanced sound" : "Blackthorne Reborn - classic sound");
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F6) {
                 settings.enhanced = !settings.enhanced;
                 enhanced.reset();
@@ -416,6 +464,7 @@ int main(int argc, char** argv) {
                     if (e.key.key == SDLK_F5) game->save_state(save_path);
                     else {
                         game->load_state(save_path);
+                        restore_audio();
                         enhanced.reset();
                         dirty = true;
                     }
@@ -446,6 +495,11 @@ int main(int argc, char** argv) {
         if (dirty) draw(frame);
         display->present(frame, true, dirty);
         dirty = false;
+        if (!vsync) {
+            const Uint64 elapsed = SDL_GetTicksNS() - now;
+            constexpr Uint64 period = 1000000000 / 60;
+            if (elapsed < period) SDL_DelayPrecise(period - elapsed);
+        }
     }
     if (pad) SDL_CloseGamepad(pad);
     display.reset();

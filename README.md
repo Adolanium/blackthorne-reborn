@@ -39,7 +39,7 @@ cmake --build build --config Release
 cd build && ctest -C Release --output-on-failure
 ```
 
-The VM and offline MIDI tests run without game data. The data and hover bomb
+The VM, material, control and offline mixer tests run without game data. The data and hover bomb
 tests use the original `DATA.DAT` and `BTHORNE.EXE` from the default Windows
 installation. The hover bomb test checks that the bomb opens a door and
 its travel sound stops with music turned off.
@@ -93,7 +93,20 @@ The settings file also accepts `enhanced=0` for classic graphics. Use
 on the command line. [Local materials](docs/VISUALS.md) are optional.
 [Scripted playback](docs/PLAYBACK.md) defaults to classic graphics.
 
-### Music
+### Sound
+
+F10 switches the extra sound layers independently of F6. In interactive
+play these layers start enabled. The original music, speech and combat
+cues share a mixer with footsteps, moving gear and regional ambience.
+Set `foley=0` for classic effects. Set `music=80`, `effects=80` and
+`ambience=50` to adjust individual levels from 0 to 100. The same options
+work on the command line, for example `--music 0 --foley 1`.
+
+Optional local layers go in `packs/foley/` beside the executable, under
+the same pack root as the materials. The files are `stone.wav`, `timber.wav`,
+`sand.wav`, `latch.wav` and `gear.wav`. Use mono 44,100 Hz 16-bit PCM,
+up to one second per file. The built-in sounds work without the pack.
+
 
 The build downloads [GeneralUser GS](https://github.com/mrbumpy409/GeneralUser-GS),
 a free General MIDI SoundFont, and puts it next to the game with its license.

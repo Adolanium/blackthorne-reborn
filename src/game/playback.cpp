@@ -3,8 +3,12 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+
+#include "audio/audio.h"
 
 namespace bt {
 
@@ -19,6 +23,11 @@ void Playback::prepare(Game& game, const std::string& input, const std::string& 
         if (resume) game.load_state(route / "checkpoint.bts");
         else game.load_level(0xC1, 856, 396);
         spec = "40-43:800,190-193:40,225-276:220,280-340:4,345-385:220,405-409:40,450-453:40";
+        if (record) {
+            wave_.exceptions(std::ios::badbit | std::ios::failbit);
+            wave_.open(route / (resume ? "resume.wav" : "mix.wav"), std::ios::binary);
+            wave_ << std::string(44, '\0');  // header filled in after the last tick
+        }
         timing_.exceptions(std::ios::badbit | std::ios::failbit);
         timing_.open(route / (resume ? "resume.csv" : "frames.csv"));
         timing_ << "tick,pass,frame,work_us,interval_us,level,camera_x,camera_y,x,y,door,saveable\n";
@@ -60,6 +69,22 @@ void Playback::input(Game& game, int tick) const {
 
 void Playback::checkpoint(const Game& game, int tick) const {
     if (!route.empty() && tick + 1 == kCheckpoint) game.save_state(route / "checkpoint.bts");
+}
+
+void Playback::mix(Audio& audio, int retraces) {
+    constexpr int frames = Music::kRate / 60;
+    std::array<float, frames * 2> samples;
+    for (int i = 0; i < retraces; ++i) {
+        audio.render(samples.data(), frames);
+        if (!record) continue;
+        std::array<std::uint16_t, frames * 2> pcm;
+        for (std::size_t k = 0; k < samples.size(); ++k) {
+            if (!std::isfinite(samples[k]) || std::abs(samples[k]) > 1)
+                throw std::runtime_error("invalid sample in output mix");
+            pcm[k] = SDL_Swap16LE(static_cast<std::uint16_t>(std::lround(samples[k] * 32767)));
+        }
+        wave_.write(reinterpret_cast<const char*>(pcm.data()), sizeof(pcm));
+    }
 }
 
 void Playback::begin_frame() {
@@ -113,6 +138,24 @@ void Playback::capture(SDL_Renderer* sdl, Image& frame, int tick) const {
 
 void Playback::finish() {
     if (timing_.is_open()) timing_.close();
+    if (!wave_.is_open()) return;
+    const auto bytes = static_cast<std::uint32_t>(wave_.tellp()) - 44;
+    wave_.seekp(0);
+    auto word = [&](std::uint32_t n) {
+        const auto little = SDL_Swap32LE(n);
+        wave_.write(reinterpret_cast<const char*>(&little), sizeof(little));
+    };
+    wave_ << "RIFF";
+    word(bytes + 36);
+    wave_ << "WAVEfmt ";
+    word(16);
+    word(1 | (2 << 16));  // PCM, stereo
+    word(Music::kRate);
+    word(Music::kRate * 4);
+    word(4 | (16 << 16));  // block alignment, sample bits
+    wave_ << "data";
+    word(bytes);
+    wave_.close();
 }
 
 }  // namespace bt

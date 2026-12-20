@@ -46,3 +46,4 @@ adds presentation upgrades on top.
 - [x] Layer-aware materials, local lighting, contact shadows and particles
 - [x] Gamepad, rebinding, quick save
 - [x] SoundFont music (GeneralUser GS, fetched at build time)
+- [x] Regional ambience, action sounds and independent mix levels

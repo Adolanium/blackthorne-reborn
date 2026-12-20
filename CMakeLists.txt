@@ -52,7 +52,7 @@ add_library(btrender STATIC
 )
 target_link_libraries(btrender PUBLIC btengine)
 
-add_library(btaudio STATIC src/audio/audio.cpp src/audio/music.cpp)
+add_library(btaudio STATIC src/audio/audio.cpp src/audio/music.cpp src/audio/foley.cpp)
 target_link_libraries(btaudio PUBLIC btengine SDL3::SDL3-static)
 target_include_directories(btaudio PRIVATE ${tinysoundfont_SOURCE_DIR})
 if(WIN32)

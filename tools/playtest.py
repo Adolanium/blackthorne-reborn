@@ -10,6 +10,7 @@ Usage: python playtest.py <blackthorne.exe> <BTHORNE dir> <work dir> [--frames N
 Scripted runs never access player settings or saves.
 """
 import argparse
+import concurrent.futures
 import os
 import random
 import struct
@@ -50,6 +51,10 @@ def run(game, args, extra, name):
     cmd = [game, os.path.join(args.data_dir, 'DATA.DAT'), '--ticks', str(args.frames), '--size', '640x480', '--shot', shot] + extra
     if args.enhanced:
         cmd += ["--enhanced", "1"]
+    if args.foley:
+        cmd += ["--foley", "1"]
+    if args.mute_music:
+        cmd += ["--music", "0"]
     if args.packs:
         cmd += ["--packs", args.packs]
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -69,19 +74,28 @@ def main():
     ap.add_argument('data_dir')
     ap.add_argument('work')
     ap.add_argument('--frames', type=int, default=4000)
+    ap.add_argument('--jobs', type=int, default=1, help='independent hidden players')
     ap.add_argument("--enhanced", action="store_true")
     ap.add_argument("--packs", type=str)
+    ap.add_argument("--foley", action="store_true")
+    ap.add_argument("--mute-music", action="store_true")
     args = ap.parse_args()
     os.makedirs(args.work, exist_ok=True)
-    failures = 0
-    ok, note = run(args.game, args, ['--input', ','.join(['400-403:1', '600-603:1'] + schedule(1, 800, args.frames))], 'boot')
-    failures += not ok
-    print('boot -> title -> new game: %s (%s)' % ('ok' if ok else 'FAILED', note), flush=True)
+    inputs = ['400-403:1', '600-603:1'] + schedule(1, 800, args.frames)
+    cases = [('boot', ['--input', ','.join(inputs)])]
     for level in sorted(passwords(os.path.join(args.data_dir, 'BTHORNE.EXE'))):
-        ok, note = run(args.game, args, ['--level', '%X' % level, '--input', ','.join(schedule(level, 30, args.frames))],
-                       'level_%X' % level)
-        failures += not ok
-        print('level %X: %s (%s)' % (level, 'ok' if ok else 'FAILED', note), flush=True)
+        cases.append(('level_%X' % level, ['--level', '%X' % level, '--input', ','.join(schedule(level, 30, args.frames))]))
+
+    def play(case):
+        name, extra = case
+        ok, note = run(args.game, args, extra, name)
+        return name, ok, note
+
+    failures = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for name, ok, note in pool.map(play, cases):
+            failures += not ok
+            print('%s: %s (%s)' % (name, 'ok' if ok else 'FAILED', note), flush=True)
     print('%d run(s) failed' % failures)
     return 1 if failures else 0
 
