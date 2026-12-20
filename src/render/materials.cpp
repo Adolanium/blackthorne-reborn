@@ -90,14 +90,19 @@ unsigned Materials::load(const std::filesystem::path& directory) {
     return loaded;
 }
 
+int Materials::region(int level) {
+    for (std::size_t i = 0; i < std::size(regions); ++i)
+        if (level >= regions[i].first && level <= regions[i].last) return static_cast<int>(i);
+    return -1;
+}
+
 Materials::Surface Materials::view(int level) const {
-    for (std::size_t i = 0; i < maps_.size(); ++i) {
-        const auto& region = regions[i];
-        if (level < region.first || level > region.last) continue;
+    const int i = region(level);
+    if (i >= 0) {
         const Map& map = maps_[i];
         const bool external = map.side != 0;
         const auto& pixels = external ? map.samples : built_in(i);
-        return {pixels.data(), external ? map.side : 256, external, region.near_tint, region.far_tint};
+        return {pixels.data(), external ? map.side : 256, external, regions[i].near_tint, regions[i].far_tint};
     }
     return {};
 }

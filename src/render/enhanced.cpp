@@ -320,6 +320,11 @@ void EnhancedRenderer::render_screen(const Game& game, Image& out, const RenderO
     auto native_opt = opt;
     if (gameplay) native_opt.dim_sides = false;
     base_.compose(scene, native_, native_opt, gameplay ? &layers_ : nullptr);
+    if (vista && gameplay && Materials::region(game.level_id()) >= 0) {
+        width_ = Renderer::kWidth + 2 * opt.extra;
+        draw_vista(scene, out, game.level_id(), opt);
+        return;
+    }
     double_pixels(native_, out);
     if (!gameplay || std::all_of(scene.palette, scene.palette + 768, [](auto c) { return !c; })) return;
     width_ = Renderer::kWidth + 2 * opt.extra;

@@ -59,11 +59,14 @@ def main():
     mode.add_argument("--pace", action="store_true", help="pace presentations at 60 Hz")
     mode.add_argument("--record", action="store_true", help="capture native frames and selected output frames")
     parser.add_argument("--enhanced", action="store_true")
+    parser.add_argument("--vista", action="store_true")
     parser.add_argument("--packs", type=str)
     parser.add_argument("--foley", action="store_true")
     parser.add_argument("--mute-music", action="store_true")
     args = parser.parse_args()
     command = [args.game, args.data, "--size", args.size, "--route", args.work]
+    if args.vista:
+        command += ["--vista", "1"]
     if args.enhanced:
         command += ["--enhanced", "1"]
     if args.foley:

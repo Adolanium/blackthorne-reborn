@@ -65,6 +65,7 @@ public:
     // A missing or invalid file falls back independently for each area.
     // Views are valid until load() is called again.
     unsigned load(const std::filesystem::path& directory);
+    static int region(int level);
     Surface view(int level) const;
 
 private:

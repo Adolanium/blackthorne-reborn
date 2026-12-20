@@ -77,6 +77,48 @@ eight-byte header holds `BTM1`, log2(side) and three zero bytes. The rest
 is one luminance byte per sample, row major. Map origins are (0, 0) in
 their respective planes. Materials wrap on both axes.
 
+## Vista
+
+Press F4 to select the 4× presentation. F6 compares it with classic.
+Press F4 again from Vista for the standard 2× mode. `vista=1` stores the
+choice independently of `enhanced`. On the command line, `--vista 1`
+selects Vista and `--enhanced 0` always requests the reference renderer.
+
+The player uses the same displayed page, camera, live palette, equipment
+frames and part priorities in each mode. It reconstructs corners from
+neighbouring strokes at 1280×960, or 1728×960 with the side columns. A
+separate coverage mask isolates visible actor parts for relief shading.
+The colour and coverage stencils overlap each 24-pixel work block. A
+foreground occluder or text cell takes precedence at an outline.
+
+The tile-only view identifies empty spaces connected to distant scenery
+before actors are shaded. The palette row and cell class distinguish
+scenery drawn in the foreground pass, including forest interiors and
+distant waste silhouettes. The mine waterfall uses the level clock and
+map coordinates. Action lights and debris follow the visible effects.
+The VM never reads the resulting image. Non-gameplay screens retain the
+existing presentation.
+
+### Optional local artwork
+
+Place opaque RGB BMPs in `packs/vista` next to the executable. A custom
+`--packs` directory contains the `vista`, `strata` and `foley` subfolders.
+Each image must be between 64 and 4096 pixels on each axis. Files can be
+replaced independently. Toggle F4 out and back to reload them.
+
+| Files | Purpose | Runtime size |
+| --- | --- | --- |
+| `mine.bmp`, `forest.bmp`, `waste.bmp`, `keep.bmp` | Distant environments in the region order above | 1536×960 |
+| `panel.bmp` | Side rails with the middle half reserved for inventory | 256×896 |
+| `sill.bmp` | Bottom trim with the middle caption rows and last item protected | 1280×64 |
+
+The player fits each plate once at load time. The camera samples a crop
+with a small offset as the player moves. Keep the distance free of actors,
+pickup silhouettes and level geometry. A missing plate leaves the map
+visible. Missing trim leaves the original frame. The optional files stay
+local. The 4× pass also accepts the existing material maps, with 512 samples
+per side recommended.
+
 ## Verification
 
 Run CTest for the material importer format, missing packs, layer masks,

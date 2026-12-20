@@ -72,6 +72,12 @@ shadows and textures at twice the native resolution. Set `flashes=0` to reduce
 explosion tints and additional light bursts in enhanced mode, or `shake=0`
 to disable screen shake in either mode. The original effect sprites remain.
 
+**F4** switches between the standard enhanced view and Vista. From classic
+it goes straight to Vista. F6 still returns to classic and back. Vista
+reconstructs the displayed poses and scenery at four times native resolution,
+with depth, moving water, actor lighting and optional local background art.
+Start it with `--vista 1`. See [the pack layout](docs/VISUALS.md#vista).
+
 F8 cycles the display filter, and the choice is remembered:
 
 - **Sharp** (default) fills the window. Pixels are scaled by whole numbers

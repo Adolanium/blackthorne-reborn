@@ -64,6 +64,12 @@ bool heard(const Block& block) {
     return std::any_of(block.begin(), block.end(), [](float s) { return std::abs(s) > 0.0001f; });
 }
 
+float channel_energy(const Block& block, int channel) {
+    float energy = 0;
+    for (int i = channel; i < 2 * frames; i += 2) energy += block[i] * block[i];
+    return energy;
+}
+
 void test_mix(bt::Audio& audio, bt::Music& music) {
     using Kind = bt::VmEvent::Kind;
     bt::DataSegment ds;
@@ -113,6 +119,20 @@ void test_mix(bt::Audio& audio, bt::Music& music) {
     audio.reset();
     audio.render(block.data(), frames);
     check(!heard(block), "reset left discarded effects audible");
+
+    // The muzzle is on the right even when the player stands at the left.
+    ds.set_u16(bt::ds_addr::kActorEnd, 4);
+    ds.set_field(bt::field::kType, 2, 0x05);
+    ds.set_field(bt::field::kScriptSeg, 2, 1);
+    ds.set_field(bt::field::kX, 2, 232);
+    ds.set_u16(0x2964 + 2 * (0xAD - 0x80), 0x3E8);
+    audio.handle({Kind::PlaySound, 0xAD}, ds);
+    audio.handle({Kind::StopSound, 0xB3}, ds);
+    audio.render(block.data(), frames);
+    check(channel_energy(block, 1) > 2 * channel_energy(block, 0), "stereo shot did not follow the muzzle");
+    audio.handle({Kind::StopSound, 0xAD}, ds);
+    audio.render(block.data(), frames);
+    check(!heard(block), "targeted stop left the shotgun playing");
 }
 
 void test_effects(bt::Audio& audio, bt::Music& music) {
@@ -187,10 +207,35 @@ void test_hover_bomb(bt::Game& game, bt::Audio& audio, bt::Music& music, bool di
         if (enhanced) audio.render(block.data(), frames);
         else music.render(block.data(), frames);
         if (!direct && t == 140) check(heard(block), "hover bomb was silent in motion");
+        if (enhanced && !song && t == stop)
+            check(channel_energy(block, 1) > channel_energy(block, 0), "breach was not localized at the door");
         if (t == final_tick) check(heard(block) == song, song ? "door silenced music" : "hover bomb still audible after impact");
     }
     check(starts == (direct ? 0 : 2), "unexpected number of hover bomb travel cues");
     check(stop == (direct ? 52 : 162) && opened == stop + 3, "bomb stop and door opening did not match the route");
+}
+
+void test_waterfall(bt::Game& game, bt::Audio& audio) {
+    game.boot();
+    audio.configure(true, 0, 0, 1);
+    Block samples{};
+    // The first waterfall is left of the thrower. The second is to the
+    // right of the entrance in the next room. No music or effects are mixed.
+    for (int room = 0; room < 2; ++room) {
+        game.load_level(0xC1, room ? 1064 : 856, room ? 316 : 396);
+        audio.reset();
+        audio.update(game);
+        for (int t = 0; t < 25; ++t) audio.render(samples.data(), frames);
+        check(channel_energy(samples, room) > channel_energy(samples, 1 - room) * 1.25f,
+              "waterfall did not move with the camera and listener");
+    }
+    audio.configure(true, 0, 0, 0);
+    audio.render(samples.data(), frames);
+    check(!heard(samples), "waterfall bypassed the ambience control");
+    audio.configure(false, 0, 0, 1);
+    audio.update(game);
+    audio.render(samples.data(), frames);
+    check(!heard(samples), "classic mode played room ambience");
 }
 
 // Leave the room during the second leg of a throw. No StopSound is delivered
@@ -253,6 +298,7 @@ int main(int argc, char** argv) {
             }
         }
         bt::Game game(archive, data.parent_path() / "BTHORNE.EXE");
+        test_waterfall(game, audio);
         test_interrupted_throw(game, audio);
         test_hover_bomb(game, audio, music, false, true, true);
     }

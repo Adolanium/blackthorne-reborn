@@ -119,7 +119,11 @@ void Audio::handle(const VmEvent& event, const DataSegment& ds) {
     std::lock_guard<std::mutex> lock(mutex_);
     // Foot contacts have real script timing even when their sound table
     // entry is silent. Dispatch them before interpreting the driver table.
-    if (play && enhanced_) foley_.play(event.id, ds);
+    Foley::Source source;
+    if (enhanced_) {
+        if (play) source = foley_.play(event.id, ds);
+        else foley_.stop(event.id);
+    }
     const std::uint16_t v = ds.u16(static_cast<std::uint16_t>(kSoundTable + (event.id - 0x80) * 2));
     if (v == kNoSound || v == 0xFFFF) return;
     if (!(v & 0x8000)) {
@@ -139,7 +143,7 @@ void Audio::handle(const VmEvent& event, const DataSegment& ds) {
         std::erase_if(voices_, [index](const Voice& voice) { return voice.sample == index; });
     } else if (index < static_cast<int>(samples_.size()) && !samples_[index].data.empty()) {
         if (voices_.size() >= kMaxSamples) voices_.erase(voices_.begin());
-        voices_.push_back({index, 0.0});
+        voices_.push_back({index, 0.0, source});
     }
 }
 
@@ -181,13 +185,15 @@ void Audio::render(float* out, int frames) {
     for (Voice& v : voices_) {
         const Sample& s = samples_[v.sample];
         const double step = static_cast<double>(s.rate) / Music::kRate;
+        const float pan = enhanced_ ? v.source.pan : 0;
+        const float trim = enhanced_ ? 0.72f * v.source.trim : 1;
         for (int i = 0; i < frames; ++i) {
             const std::size_t k = static_cast<std::size_t>(v.pos);
             if (k + 1 >= s.data.size()) break;
             const float t = static_cast<float>(v.pos - static_cast<double>(k));
-            const float value = (s.data[k] * (1 - t) + s.data[k + 1] * t) * effects_ * (enhanced_ ? 0.72f : 1);
-            out[2 * i] += value;
-            out[2 * i + 1] += value;
+            const float value = (s.data[k] * (1 - t) + s.data[k + 1] * t) * effects_ * trim;
+            out[2 * i] += value * (1 - pan);
+            out[2 * i + 1] += value * (1 + pan);
             v.pos += step;
         }
     }
@@ -199,6 +205,8 @@ void Audio::render(float* out, int frames) {
     for (int i = 0; i < frames * 2; ++i) {
         const float over = std::abs(out[i]) - 0.8f;
         if (over > 0) out[i] = std::copysign(0.8f + 0.18f * over / (0.18f + over), out[i]);
+        // Reserve headroom for intersample peaks in wide-band transients.
+        if (enhanced_) out[i] *= 0.88f;
     }
 }
 
