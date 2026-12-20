@@ -62,13 +62,16 @@ constexpr char kSaveMagic[8] = {'B', 'T', 'R', 'S', 'A', 'V', 'E', '1'};
 }
 
 void Game::save_state(const std::filesystem::path& path) const {
-    std::ofstream out(path, std::ios::binary);
+    if (!saveable_ && worker_.joinable()) throw std::runtime_error("can't save in the middle of a transition");
+    auto pending = path;
+    pending += ".tmp";
+    std::ofstream out(pending, std::ios::binary);
     if (!out) throw std::runtime_error("cannot write " + path.string());
     const Machine& m = *machine_;
     auto put = [&](const void* p, std::size_t n) { out.write(static_cast<const char*>(p), static_cast<std::streamsize>(n)); };
     put(kSaveMagic, sizeof kSaveMagic);
-    if (!saveable_ && worker_.joinable()) throw std::runtime_error("can't save in the middle of a transition");
-    const std::int32_t header[3] = {level_id_, has_background_ ? 1 : 0, 0};
+    // The reserved word signals optional display state after the original payload.
+    const std::int32_t header[3] = {level_id_, has_background_ ? 1 : 0, 1};
     put(header, sizeof header);
     put(m.ds.raw(), DataSegment::kSize);
     put(m.map.data(), m.map.size());
@@ -77,11 +80,14 @@ void Game::save_state(const std::filesystem::path& path) const {
     put(m.tiles.data(), m.tiles.size());
     put(m.tile_masks.data(), m.tile_masks.size());
     put(m.tile_anims.data(), m.tile_anims.size());
+    put(m.dac.data(), m.dac.size());
+    put(m.repainted.data(), m.repainted.size());
+    out.close();
     if (!out) throw std::runtime_error("cannot write " + path.string());
+    std::filesystem::rename(pending, path);
 }
 
 void Game::load_state(const std::filesystem::path& path) {
-    stop_worker();
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("no save at " + path.string());
     char magic[sizeof kSaveMagic];
@@ -89,6 +95,8 @@ void Game::load_state(const std::filesystem::path& path) {
     if (!in || !std::equal(magic, magic + sizeof magic, kSaveMagic)) throw std::runtime_error(path.string() + " is not a save state");
     std::int32_t header[3];
     in.read(reinterpret_cast<char*>(header), sizeof header);
+    if (!in || header[0] <= 0 || header[0] > archive_.count() || (header[2] != 0 && header[2] != 1))
+        throw std::runtime_error("invalid save header");
     auto machine = std::make_unique<Machine>();
     machine->scripts = machine_->scripts;
     machine->text = machine_->text;
@@ -101,6 +109,12 @@ void Game::load_state(const std::filesystem::path& path) {
     get(machine->tiles.data(), machine->tiles.size());
     get(machine->tile_masks.data(), machine->tile_masks.size());
     get(machine->tile_anims.data(), machine->tile_anims.size());
+    if (header[2]) {
+        get(machine->dac.data(), machine->dac.size());
+        get(machine->repainted.data(), machine->repainted.size());
+    } else {
+        std::copy_n(ds.begin() + kShownPalette, machine->dac.size(), machine->dac.begin());
+    }
     if (!in) throw std::runtime_error(path.string() + " is truncated");
     for (std::size_t i = 0; i < ds.size(); ++i) machine->ds.set_u8(static_cast<std::uint16_t>(i), ds[i]);
     // Sprite banks: the ids the level loaded are in ds:1152h (slot = index).
@@ -108,11 +122,16 @@ void Game::load_state(const std::filesystem::path& path) {
         const std::uint16_t id = machine->ds.u16(static_cast<std::uint16_t>(0x1152 + si));
         if (id && id != 0xFFFF && id < 353) machine->banks[si / 2] = archive_.resource(id);
     }
+    // Keep the current frame wait intact if the file or level cannot be read.
+    Level level = bt::load_level(archive_, header[0] - 1);
+    stop_worker();
+    vm_->events().clear();
+    shown_.reset();
     level_id_ = header[0];
     has_background_ = header[1] != 0;
     menu_ = {};
     entry_ = Entry::AfterWait;  // saves are made at the frame wait of a plain main loop pass
-    level_ = bt::load_level(archive_, level_id_ - 1);
+    level_ = std::move(level);
     *machine_ = std::move(*machine);
 }
 

@@ -54,7 +54,7 @@ if(WIN32)
     target_link_libraries(btaudio PUBLIC winmm)
 endif()
 
-add_executable(blackthorne WIN32 src/game/main.cpp)
+add_executable(blackthorne WIN32 src/game/main.cpp src/game/playback.cpp)
 target_link_libraries(blackthorne PRIVATE btrender btaudio SDL3::SDL3-static)
 
 # GeneralUser GS (free SoundFont by S. Christian Collins, see its LICENSE.txt),

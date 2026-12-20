@@ -1,9 +1,11 @@
 // Regression tests for the format library against the original DATA.DAT.
 // Usage: bttests [path to DATA.DAT]. Exits 0 (skipped) if the file is missing.
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "data/actors.h"
@@ -112,6 +114,45 @@ void test_game(const bt::Archive& a, const std::filesystem::path& exe) {
     }
 }
 
+void test_save(const bt::Archive& a, const std::filesystem::path& exe) {
+    const auto path = std::filesystem::temp_directory_path() /
+        ("btsave-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bts");
+    bt::Game game(a, exe);
+    game.boot();
+    game.start_level(0xC1);
+    for (int i = 0; i < 40; ++i) game.tick();
+    game.save_state(path);
+    game.save_state(path);  // replace an existing quick save
+    const auto dac = game.machine().dac;
+    const auto repainted = game.machine().repainted;
+    game.start_level(0xC0);
+    game.tick();
+    try {
+        game.save_state(path);
+        check(false, "transition save must fail");
+    } catch (const std::runtime_error&) {}
+    game.load_state(path);
+    check(game.level_id() == 0xC1 && game.machine().dac == dac && game.machine().repainted == repainted,
+          "rejected save preserves previous picture");
+    // Older saves used zero for the reserved word and ended after tile animation data.
+    std::fstream legacy(path, std::ios::in | std::ios::out | std::ios::binary);
+    legacy.seekp(16);
+    legacy.write("\0\0\0\0", 4);
+    legacy.close();
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) - dac.size() - repainted.size());
+    game.load_state(path);
+    game.tick();
+    check(game.can_save(), "legacy save resumes at a normal frame");
+    std::filesystem::resize_file(path, 20);
+    try {
+        game.load_state(path);
+        check(false, "truncated save must fail");
+    } catch (const std::runtime_error&) {}
+    check(game.can_save(), "failed load leaves current frame wait intact");
+    game.tick();
+    std::filesystem::remove(path);
+}
+
 void test_boot_sounds(const bt::Archive& a, const std::filesystem::path& exe) {
     bt::Game game(a, exe);
     int samples = 0, midi = 0, none = 0, music = 0;
@@ -154,6 +195,7 @@ int main(int argc, char** argv) {
     test_music(archive);
     test_data_segment(path.parent_path() / "BTHORNE.EXE");
     test_game(archive, path.parent_path() / "BTHORNE.EXE");
+    test_save(archive, path.parent_path() / "BTHORNE.EXE");
     test_boot_sounds(archive, path.parent_path() / "BTHORNE.EXE");
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "OK", failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
