@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import statistics
 import subprocess
+import wave
 
 try:
     import psutil
@@ -59,14 +60,25 @@ def main():
     mode.add_argument("--record", action="store_true", help="capture native frames and selected output frames")
     parser.add_argument("--enhanced", action="store_true")
     parser.add_argument("--packs", type=str)
+    parser.add_argument("--foley", action="store_true")
+    parser.add_argument("--mute-music", action="store_true")
     args = parser.parse_args()
     command = [args.game, args.data, "--size", args.size, "--route", args.work]
     if args.enhanced:
         command += ["--enhanced", "1"]
+    if args.foley:
+        command += ["--foley", "1"]
+    if args.mute_music:
+        command += ["--music", "0"]
     if args.packs:
         command += ["--packs", args.packs]
     peak = run(command + (["--record"] if args.record else ["--pace"] if args.pace else []))
     rows = read(args.work / "frames.csv")
+    print((args.work / "session.txt").read_text().strip())
+    if args.record:
+        with wave.open(str(args.work / "mix.wav"), "rb") as mix:
+            if (mix.getnchannels(), mix.getframerate(), mix.getsampwidth(), mix.getnframes()) != (2, 44100, 2, 735 * len(rows)):
+                raise SystemExit("audio recording does not match the presentation clock")
     ticks = {row["tick"]: row for row in rows if row["pass"] == 0}
     if list(ticks) != list(range(480)) or not ticks[40]["door"] or ticks[165]["door"]:
         raise SystemExit("incomplete route or unexpected door state")

@@ -11,13 +11,12 @@
 #include "data/archive.h"
 #include "data/xmidi.h"
 
-struct SDL_AudioStream;
 struct tsf;
 
 namespace bt {
 
 // Plays the game's General MIDI music and MIDI sound effects, either through
-// a SoundFont (rendered by TinySoundFont into an SDL audio stream, on any
+// a SoundFont (rendered by TinySoundFont into the shared audio mix, on any
 // platform) or on the system MIDI synthesizer (on Windows the Microsoft GS
 // Wavetable Synth, the same output Blizzard's 2013 DOSBox release used).
 class Music {
@@ -29,8 +28,8 @@ public:
 
     // Uses the SoundFont when one is given and loads, else the system synth.
     bool open(const std::filesystem::path& soundfont = {});
-    void close();  // before SDL_Quit, which would free the stream under us
-    // Loads a SoundFont without opening an audio device (render() drives it).
+    void close();
+    // Same render clock as open(), without falling back to a system synth.
     bool open_offline(const std::filesystem::path& soundfont);
     bool using_soundfont() const { return sf_ != nullptr; }
 
@@ -45,7 +44,7 @@ public:
     static constexpr int kRate = 44100;
     void render(float* out, int frames);
 
-    float volume = 0.8f;
+    void set_gains(float song, float effects);
 
 private:
     struct Track {
@@ -56,12 +55,11 @@ private:
     };
     void run();
     double pump(double time);  // sends the events due by `time`; returns the next due time
-    void send(std::uint8_t status, std::uint8_t d1, std::uint8_t d2);
+    void send(std::uint8_t status, std::uint8_t d1, std::uint8_t d2, bool effect = false);
     void cancel_effect();  // caller holds the mutex
     void all_notes_off();
     double now() const;
     bool load_soundfont(const std::filesystem::path& path);
-    static void stream_callback(void* user, SDL_AudioStream* stream, int additional, int total);
 
     std::vector<MidiSequence> songs_[8];
     std::vector<MidiSequence> effects_;
@@ -71,7 +69,8 @@ private:
 
     void* handle_ = nullptr;  // HMIDIOUT on Windows
     tsf* sf_ = nullptr;
-    SDL_AudioStream* stream_ = nullptr;
+    tsf* fx_ = nullptr;  // shares sample storage, has independent voices and MIDI channels
+    float song_gain_ = 0.8f, effect_gain_ = 0.8f;
     std::uint64_t rendered_ = 0;  // SoundFont clock, in frames
     std::mutex mutex_;
     std::condition_variable wake_;

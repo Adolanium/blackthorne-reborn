@@ -57,6 +57,64 @@ bool audible(bt::Music& music, int ticks) {
     return std::any_of(samples.begin(), samples.end(), [](float s) { return std::fabs(s) > 0.0001f; });
 }
 
+constexpr int frames = bt::Music::kRate / 30;
+using Block = std::array<float, 2 * frames>;
+
+bool heard(const Block& block) {
+    return std::any_of(block.begin(), block.end(), [](float s) { return std::abs(s) > 0.0001f; });
+}
+
+void test_mix(bt::Audio& audio, bt::Music& music) {
+    using Kind = bt::VmEvent::Kind;
+    bt::DataSegment ds;
+    ds.set_u16(0x380, 1);
+    ds.set_u16(0x2964, 0);
+    ds.set_u16(0x1CF6, 1);  // HUD
+    ds.set_u16(0x1D11, 0xB5);  // mine tileset
+    ds.set_u16(0x2964 + 2 * (0xBD - 0x80), 0x3E8);  // timed contact without a DOS sound
+    Block block{};
+    audio.configure(true, 1, 0, 0);
+    audio.render(block.data(), frames);
+    check(!heard(block), "the song is audible at zero song gain");
+    // The song from test_effects and this effect both use channel 2, key 60.
+    audio.handle({Kind::PlaySound, 0x80}, ds);
+    audio.render(block.data(), frames);
+    check(heard(block), "muting music muted a MIDI effect");
+    music.stop();
+    audio.render(block.data(), frames);
+    check(heard(block), "stopping a song silenced a held effect on the same key");
+    audio.configure(true, 0, 1, 0);
+    music.start();
+    audio.render(block.data(), frames);
+    check(heard(block), "muting effects muted music");
+    audio.configure(true, 0, 0, 0);
+    audio.render(block.data(), frames);
+    check(!heard(block), "muting all buses left notes playing");
+    music.stop();
+    audio.reset();
+    for (int i = 0; i < 30; ++i) audio.render(block.data(), frames);
+
+    audio.configure(false, 1, 0, 0);
+    audio.handle({Kind::PlaySound, 0xBD}, ds);
+    audio.render(block.data(), frames);
+    check(!heard(block), "classic mode played an optional contact");
+    audio.configure(true, 1, 0, 0);
+    audio.handle({Kind::PlaySound, 0xBD}, ds);
+    audio.render(block.data(), frames);
+    check(heard(block), "missing local pack silenced footsteps");
+    const auto first = block;
+    for (int i = 0; i < 8; ++i) audio.render(block.data(), frames);
+    audio.handle({Kind::PlaySound, 0xBD}, ds);
+    audio.render(block.data(), frames);
+    check(heard(block) && first != block, "adjacent footfalls repeated");
+    for (int i = 0; i < 100; ++i) audio.handle({Kind::PlaySound, 0xBD}, ds);
+    audio.render(block.data(), frames);
+    check(std::all_of(block.begin(), block.end(), [](float s) { return std::abs(s) < 1; }), "overlapping effects clipped");
+    audio.reset();
+    audio.render(block.data(), frames);
+    check(!heard(block), "reset left discarded effects audible");
+}
+
 void test_effects(bt::Audio& audio, bt::Music& music) {
     bt::DataSegment ds;
     ds.set_u16(0x37E, 0);  // music off
@@ -95,13 +153,20 @@ void test_effects(bt::Audio& audio, bt::Music& music) {
 
 // Issue #1. Throw from below the door so the bomb travels up the wall and
 // along the floor. The travel sound restarts at the corner before impact.
-void test_hover_bomb(bt::Game& game, bt::Audio& audio, bt::Music& music) {
+void test_hover_bomb(bt::Game& game, bt::Audio& audio, bt::Music& music, bool direct, bool enhanced, bool song) {
+    audio.reset();
+    audio.configure(enhanced, 0.8f, 0.8f, 0);
     game.boot();
     game.vm().events().clear();
     auto& ds = game.machine().ds;
-    ds.set_u16(0x37E, 0);
-    game.load_level(0xC1, 856, 396);
-    for (int t = 0; t <= 220; ++t) {
+    ds.set_u16(0x37E, song ? 1 : 0);
+    game.load_level(0xC1, direct ? 968 : 856, direct ? 316 : 396);
+    int starts = 0, stop = -1, opened = -1;
+    using Kind = bt::VmEvent::Kind;
+    Block block{};
+    // The explosion sample lasts just over two seconds from tick 162.
+    const int final_tick = enhanced ? 230 : 220;
+    for (int t = 0; t <= final_tick; ++t) {
         if (t == 40) {
             check((game.machine().cell(62, 19) >> 10) != 0, "door must be closed before the throw");
             ds.set_u16(0x1CB0, 0);  // select the first inventory slot
@@ -109,13 +174,56 @@ void test_hover_bomb(bt::Game& game, bt::Audio& audio, bt::Music& music) {
         }
         game.set_input(t >= 40 && t < 44 ? bt::Game::kUseItem : 0);
         game.tick();
-        for (const auto& event : game.vm().events()) audio.handle(event, ds);
+        for (const auto& event : game.vm().events()) {
+            if (event.id == 0x81 && event.kind == Kind::PlaySound) ++starts;
+            if (event.id == 0x81 && event.kind == Kind::StopSound) stop = t;
+            audio.handle(event, ds);
+        }
         game.vm().events().clear();
-        const bool playing = audible(music, 1);
-        if (t == 140) check(playing, "hover bomb was silent in motion");
-        if (t == 220) check(!playing, "hover bomb still audible after impact");
+        audio.update(game);
+        if (opened < 0 && (game.machine().cell(62, 19) >> 10) == 0) opened = t;
+        // Inspect the MIDI channel alone for the original issue. For the
+        // enhanced route, check the complete mix with no ambience masking it.
+        if (enhanced) audio.render(block.data(), frames);
+        else music.render(block.data(), frames);
+        if (!direct && t == 140) check(heard(block), "hover bomb was silent in motion");
+        if (t == final_tick) check(heard(block) == song, song ? "door silenced music" : "hover bomb still audible after impact");
     }
-    check((game.machine().cell(62, 19) >> 10) == 0, "bomb did not open the door");
+    check(starts == (direct ? 0 : 2), "unexpected number of hover bomb travel cues");
+    check(stop == (direct ? 52 : 162) && opened == stop + 3, "bomb stop and door opening did not match the route");
+}
+
+// Leave the room during the second leg of a throw. No StopSound is delivered
+// to the mixer here, so only lifecycle tracking can release the rolling voice.
+void test_interrupted_throw(bt::Game& game, bt::Audio& audio) {
+    audio.reset();
+    game.boot();
+    auto& ds = game.machine().ds;
+    ds.set_u16(0x37E, 0);
+    Block block{};
+    for (bool enhanced : {false, true}) {
+        game.load_level(0xC1, 856, 396);
+        game.vm().events().clear();
+        audio.configure(!enhanced, 0.8f, 0, 0);
+        for (int t = 0; t < 125; ++t) {
+            if (t == 40) {
+                ds.set_u16(0x1CB0, 0);
+                ds.set_u16(0x1CB2, 5);
+            }
+            game.set_input(t >= 40 && t < 44 ? bt::Game::kUseItem : 0);
+            game.tick();
+            for (const auto& ev : game.vm().events()) audio.handle(ev, ds);
+            game.vm().events().clear();
+            if (t == 112) audio.configure(enhanced, 0.8f, 0, 0);
+            audio.update(game);
+            audio.render(block.data(), frames);
+        }
+        check(heard(block), "changing sound modes silenced the travelling bomb");
+        game.start_level(0xCC);
+        audio.update(game);
+        for (int i = 0; i < 30; ++i) audio.render(block.data(), frames);
+        check(!heard(block), "a travelling bomb continued after room unload");
+    }
 }
 
 }  // namespace
@@ -127,8 +235,8 @@ int main(int argc, char** argv) {
         return 77;
     }
     const auto archive = data.empty() ? test_archive() : bt::Archive(data);
-    bt::Audio audio(archive);
     bt::Music music(archive);
+    bt::Audio audio(archive);
     if (argc < 2 || !music.open_offline(argv[1])) {
         std::printf("FAIL: cannot load the test SoundFont\n");
         return 1;
@@ -136,9 +244,17 @@ int main(int argc, char** argv) {
     audio.music = &music;
     if (data.empty()) {
         test_effects(audio, music);
+        test_mix(audio, music);
     } else {
+        for (bool enhanced : {false, true}) {
+            for (bool direct : {true, false}) {
+                bt::Game game(archive, data.parent_path() / "BTHORNE.EXE");
+                test_hover_bomb(game, audio, music, direct, enhanced, false);
+            }
+        }
         bt::Game game(archive, data.parent_path() / "BTHORNE.EXE");
-        test_hover_bomb(game, audio, music);
+        test_interrupted_throw(game, audio);
+        test_hover_bomb(game, audio, music, false, true, true);
     }
     return failures ? 1 : 0;
 }

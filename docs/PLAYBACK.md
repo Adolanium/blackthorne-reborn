@@ -30,3 +30,23 @@ folder. This writes native BMP frames and selected PNGs at window size.
 Each tick's number of CSV rows gives its duration in 60 Hz refreshes.
 Capture I/O makes these runs unsuitable for timing. Keep all recordings,
 states and game data out of source control.
+
+## Combined checks
+
+Scripted playback uses classic presentation and sound unless requested.
+Use a separate directory for each capture. The recorded mix contains 735
+stereo sample frames per presentation, even across fades. The route checks
+this count and writes the selected backend, active modes and local pack
+counts in `session.txt`.
+
+    python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/mix --record --enhanced --foley
+    python tools/route_video.py out/mix
+    python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/quiet --record --enhanced --foley --mute-music
+    python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/fallback --enhanced --foley --packs out/empty
+    python tools/playtest.py build/Release/blackthorne.exe "<game>" out/levels --jobs 4 --enhanced --foley
+
+The optional video command uses FFmpeg with H.264 and AAC. It encodes
+the native frames in presentation order. Use the PNGs for output-size
+checks. Without a SoundFont, offline playback still renders samples and
+procedural sound but cannot include system MIDI. Use CTest for direct hits,
+corner starts, interrupted throws, overlapping notes, and mode changes.

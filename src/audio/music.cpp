@@ -1,7 +1,5 @@
 #include "audio/music.h"
 
-#include <SDL3/SDL.h>
-
 #include <algorithm>
 #include <chrono>
 
@@ -47,46 +45,54 @@ Music::Music(const Archive& archive) {
     }
 }
 
-Music::~Music() {
+Music::~Music() { close(); }
+
+void Music::close() {
     quit_ = true;
     wake_.notify_all();
     if (thread_.joinable()) thread_.join();
-    close();
+    if (fx_) tsf_close(fx_);
     if (sf_) tsf_close(sf_);
+    sf_ = fx_ = nullptr;
 #ifdef _WIN32
     if (handle_) {
         all_notes_off();
         midiOutClose(static_cast<HMIDIOUT>(handle_));
+        handle_ = nullptr;
     }
 #endif
 }
 
-void Music::close() {
-    if (stream_) SDL_DestroyAudioStream(stream_);  // waits for a running callback
-    stream_ = nullptr;
+void Music::set_gains(float song, float effects) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    song_gain_ = std::clamp(song, 0.0f, 1.0f);
+    effect_gain_ = std::clamp(effects, 0.0f, 1.0f);
 }
 
 bool Music::load_soundfont(const std::filesystem::path& path) {
     if (path.empty() || !std::filesystem::exists(path)) return false;
     sf_ = tsf_load_filename(path.string().c_str());
     if (!sf_) return false;
-    tsf_set_output(sf_, TSF_STEREO_INTERLEAVED, kRate, -3.0f);
-    tsf_set_max_voices(sf_, 96);  // allocate up front, not in the audio callback
-    for (int ch = 0; ch < 16; ++ch) tsf_channel_set_presetnumber(sf_, ch, 0, ch == 9);
+    // A song and an effect can hold the same key on the same channel. Split
+    // their voices before setting polyphony so note-offs and gains stay local.
+    fx_ = tsf_copy(sf_);
+    if (!fx_ || !tsf_set_max_voices(sf_, 96) || !tsf_set_max_voices(fx_, 24)) {
+        if (fx_) tsf_close(fx_);
+        tsf_close(sf_);
+        sf_ = fx_ = nullptr;
+        return false;
+    }
+    for (auto* synth : {sf_, fx_}) {
+        tsf_set_output(synth, TSF_STEREO_INTERLEAVED, kRate, -3.0f);
+        for (int ch = 0; ch < 16; ++ch) tsf_channel_set_presetnumber(synth, ch, 0, ch == 9);
+    }
     return true;
 }
 
 bool Music::open_offline(const std::filesystem::path& soundfont) { return load_soundfont(soundfont); }
 
 bool Music::open(const std::filesystem::path& soundfont) {
-    if (load_soundfont(soundfont)) {
-        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return false;
-        const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, kRate};
-        stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &Music::stream_callback, this);
-        if (!stream_) return false;
-        SDL_ResumeAudioStreamDevice(stream_);
-        return true;
-    }
+    if (load_soundfont(soundfont)) return true;
 #ifdef _WIN32
     HMIDIOUT h = nullptr;
     if (midiOutOpen(&h, MIDI_MAPPER, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return false;
@@ -105,37 +111,41 @@ double Music::now() const {
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-void Music::send(std::uint8_t status, std::uint8_t d1, std::uint8_t d2) {
-    if ((status & 0xF0) == 0x90 && d2) d2 = static_cast<std::uint8_t>(std::max(1.0f, d2 * volume));
-    if (sf_) {
+void Music::send(std::uint8_t status, std::uint8_t d1, std::uint8_t d2, bool effect) {
+    if (auto* synth = effect ? fx_ : sf_) {
         const int ch = status & 0x0F;
         switch (status & 0xF0) {
-            case 0x80: tsf_channel_note_off(sf_, ch, d1); break;
+            case 0x80: tsf_channel_note_off(synth, ch, d1); break;
             case 0x90:
-                if (d2) tsf_channel_note_on(sf_, ch, d1, d2 / 127.0f);
-                else tsf_channel_note_off(sf_, ch, d1);
+                if (d2) tsf_channel_note_on(synth, ch, d1, d2 / 127.0f);
+                else tsf_channel_note_off(synth, ch, d1);
                 break;
-            case 0xB0: tsf_channel_midi_control(sf_, ch, d1, d2); break;
+            case 0xB0: tsf_channel_midi_control(synth, ch, d1, d2); break;
             case 0xC0:
                 // Fall back to the bank's first preset when the SoundFont lacks one.
-                if (!tsf_channel_set_presetnumber(sf_, ch, d1, ch == 9)) {
-                    const int index = tsf_get_presetindex(sf_, ch == 9 ? 128 : 0, 0);
-                    tsf_channel_set_presetindex(sf_, ch, index >= 0 ? index : 0);
+                if (!tsf_channel_set_presetnumber(synth, ch, d1, ch == 9)) {
+                    const int index = tsf_get_presetindex(synth, ch == 9 ? 128 : 0, 0);
+                    tsf_channel_set_presetindex(synth, ch, index >= 0 ? index : 0);
                 }
                 break;
-            case 0xE0: tsf_channel_set_pitchwheel(sf_, ch, d1 | (d2 << 7)); break;
+            case 0xE0: tsf_channel_set_pitchwheel(synth, ch, d1 | (d2 << 7)); break;
             default: break;
         }
         return;
     }
 #ifdef _WIN32
     if (!handle_) return;
+    if ((status & 0xF0) == 0x90 && d2) {
+        const float gain = effect ? effect_gain_ : song_gain_;
+        if (gain == 0) return;
+        d2 = static_cast<std::uint8_t>(std::max(1.0f, d2 * gain));
+    }
     midiOutShortMsg(static_cast<HMIDIOUT>(handle_), static_cast<DWORD>(status | (d1 << 8) | (d2 << 16)));
 #endif
 }
 
 // Discarding the track also discards its scheduled note-offs. Release just
-// the notes it started, since the song uses the same MIDI output.
+// the notes it started, including when the system MIDI port is shared.
 void Music::cancel_effect() {
     if (!effect_.seq) return;
     effect_.seq = nullptr;
@@ -143,7 +153,7 @@ void Music::cancel_effect() {
         for (int key = 0; key < 128; ++key) {
             int& held = effect_notes_[ch][key];
             while (held > 0) {
-                send(static_cast<std::uint8_t>(0x80 | ch), static_cast<std::uint8_t>(key), 0);
+                send(static_cast<std::uint8_t>(0x80 | ch), static_cast<std::uint8_t>(key), 0, true);
                 --held;
             }
         }
@@ -151,7 +161,7 @@ void Music::cancel_effect() {
 }
 
 void Music::all_notes_off() {
-    effect_notes_ = {};
+    if (!fx_) effect_notes_ = {};
     for (int ch = 0; ch < 16; ++ch) {
         send(static_cast<std::uint8_t>(0xB0 | ch), 123, 0);  // all notes off
         send(static_cast<std::uint8_t>(0xB0 | ch), 121, 0);  // reset controllers
@@ -240,7 +250,7 @@ double Music::pump(double time) {
                 if (type == 0x90 && e.data2) ++held;
                 else if ((type == 0x80 || type == 0x90) && held > 0) --held;
             }
-            send(e.status, e.data1, e.data2);
+            send(e.status, e.data1, e.data2, t == &effect_);
             ++t->next;
         }
     }
@@ -264,23 +274,17 @@ void Music::render(float* out, int frames) {
         std::fill(out, out + frames * 2, 0.0f);
         return;
     }
+    std::array<float, kRenderChunk * 2> effects;
     while (frames > 0) {
         const int n = std::min(frames, kRenderChunk);
         pump(now());
         tsf_render_float(sf_, out, n, 0);
+        tsf_render_float(fx_, effects.data(), n, 0);
+        for (int i = 0; i < n * 2; ++i) out[i] = out[i] * song_gain_ + effects[i] * effect_gain_;
         rendered_ += static_cast<std::uint64_t>(n);
         out += n * 2;
         frames -= n;
     }
-}
-
-void Music::stream_callback(void* user, SDL_AudioStream* stream, int additional, int) {
-    auto* self = static_cast<Music*>(user);
-    const int frames = additional / static_cast<int>(sizeof(float) * 2);
-    if (frames <= 0) return;
-    std::vector<float> buf(static_cast<std::size_t>(frames) * 2);
-    self->render(buf.data(), frames);
-    SDL_PutAudioStreamData(stream, buf.data(), frames * static_cast<int>(sizeof(float) * 2));
 }
 
 }  // namespace bt
