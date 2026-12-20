@@ -62,20 +62,28 @@ Renderer::Renderer(const Archive& archive) {
 }
 
 void Renderer::render_screen(const Scene& scene, Image& out, const RenderOptions& opt) const {
+    compose(scene, out, opt, nullptr);
+}
+
+void Renderer::compose(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const {
     Image play;
-    render(scene, play, opt);
+    playfield(scene, play, opt, layers);
     const int screen_w = kScreenWidth + 2 * opt.extra;
     out.resize(screen_w, kScreenHeight);
     const bool hud = (scene.machine->ds.u16(0x1CF6) & 1);
     // Screen shake (sub_10AC1 offsets, applied by the page flip).
     const DataSegment& ds = (*scene.machine).ds;
-    const int shake_x = static_cast<std::int16_t>(ds.u16(0x344)), shake_y = static_cast<std::int16_t>(ds.u16(0x346));
+    const int shake_x = opt.shake ? ds.s16(0x344) : 0, shake_y = opt.shake ? ds.s16(0x346) : 0;
     // Without the HUD the original centres the playfield horizontally but
     // keeps it at the top (the bottom 16 lines stay black).
     // The page: playfield and HUD as drawn, before the shake.
     Image page;
     page.resize(screen_w, kScreenHeight);
     const int px = hud ? 0 : (screen_w - play.width) / 2;
+    if (layers) {
+        layers->screen_x = px - shake_x;
+        layers->screen_y = -shake_y;
+    }
     for (int y = 0; y < kHeight; ++y)
         std::copy_n(play.pixels.begin() + static_cast<std::ptrdiff_t>(y * play.width), play.width,
                     page.pixels.begin() + static_cast<std::ptrdiff_t>(y * screen_w + px));
@@ -155,6 +163,10 @@ void Renderer::draw_hud(const Scene& scene, Image& out) const {
 }
 
 void Renderer::render(const Scene& scene, Image& out, const RenderOptions& opt) const {
+    playfield(scene, out, opt, nullptr);
+}
+
+void Renderer::playfield(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const {
     const int width = kWidth + 2 * opt.extra;
     out.resize(width, kHeight);
     const Machine& m = *scene.machine;
@@ -167,18 +179,30 @@ void Renderer::render(const Scene& scene, Image& out, const RenderOptions& opt) 
     int view_x = cam_x - opt.extra;
     if (opt.extra) view_x = map_px >= width ? std::clamp(view_x, 0, map_px - width) : (map_px - width) / 2;
     const int shift = cam_x - view_x;  // where the 256-wide game screen starts
+    const int back_x = s16(0x1B52) - shift, back_y = s16(0x1B54);
+    Layer* mask = nullptr;
+    if (layers) {
+        layers->x = view_x;
+        layers->y = cam_y;
+        layers->back_x = back_x;
+        layers->back_y = back_y;
+        layers->shift = shift;
+        layers->pixels.assign(out.pixels.size(), Layer::Empty);
+        layers->tiles.assign(out.pixels.size(), Layer::Empty);
+        mask = layers->pixels.data();
+    }
     auto background = [&](int pass, Image& to) {
         if (opt.background && scene.has_background)
-            draw_layer(scene, ds.u16(0x25B2), ds.u16(0x1CA0), ds.u16(0x1D15), ds.u16(0x1D17), s16(0x1B52) - shift, s16(0x1B54),
-                       pass, to);
+            draw_layer(scene, ds.u16(0x25B2), ds.u16(0x1CA0), ds.u16(0x1D15), ds.u16(0x1D17), back_x, back_y,
+                       pass, to, mask, pass ? Layer::BackCover : Layer::Back);
     };
     auto foreground = [&](int pass, Image& to) {
         if (opt.foreground)
             draw_layer(scene, ds.u16(0x25B0), ds.u16(Machine::kMapRowBytes), ds.u16(Machine::kMapWidth), ds.u16(Machine::kMapHeight),
-                       view_x, cam_y, pass, to);
+                       view_x, cam_y, pass, to, mask, pass ? Layer::FrontCover : Layer::Front);
     };
     auto sprites = [&](int priority) {
-        if (opt.sprites) draw_parts(scene, view_x, cam_y, priority, out);
+        if (opt.sprites) draw_parts(scene, view_x, cam_y, priority, out, mask);
     };
     // sub_15BA0's order for repainted cells: tiles with bit 3 set (in the
     // tile word) and sprite priority 3 are in front; within a layer of
@@ -196,14 +220,20 @@ void Renderer::render(const Scene& scene, Image& out, const RenderOptions& opt) 
     // cells in the caption font are drawn over it.
     Image tiles;
     tiles.resize(width, kHeight);
+    if (layers) mask = layers->tiles.data();
     for (int pass : {0, 8}) background(pass, tiles);
     for (int pass : {0, 8}) foreground(pass, tiles);
     for (int cell = 0; cell < 32 * 28; ++cell) {
         if (m.repainted[static_cast<std::size_t>(cell)]) continue;
         const int x0 = shift + (cell % 32) * 8, y0 = (cell / 32) * 8;
-        for (int y = y0; y < y0 + 8; ++y)
+        for (int y = y0; y < y0 + 8; ++y) {
             std::copy_n(tiles.pixels.begin() + static_cast<std::ptrdiff_t>(y * width + x0), 8,
                         out.pixels.begin() + static_cast<std::ptrdiff_t>(y * width + x0));
+            if (layers) {
+                const int i = y * width + x0;
+                std::copy_n(layers->tiles.data() + i, 8, layers->pixels.data() + i);
+            }
+        }
     }
     if (opt.extra && opt.dim_sides) {
         for (int y = 0; y < kHeight; ++y)
@@ -213,12 +243,13 @@ void Renderer::render(const Scene& scene, Image& out, const RenderOptions& opt) 
                 p = 0xFF000000u | (((p >> 1) & 0x7F7F7Fu) + ((p >> 3) & 0x1F1F1Fu));  // about 62%
             }
     }
-    if (opt.text) draw_text(scene, shift, (ds.u16(0x1CF6) & 0x100) ? &tiles : nullptr, out);
+    if (opt.text) draw_text(scene, shift, (ds.u16(0x1CF6) & 0x100) ? &tiles : nullptr, out,
+                            layers ? layers->pixels.data() : nullptr);
 }
 
 // One map layer (cells: bits 0-9 metatile) over the camera window.
 void Renderer::draw_layer(const Scene& scene, std::uint16_t layer_offset, int row_bytes, int map_w, int map_h, int cam_x,
-                          int cam_y, int pass, Image& out) const {
+                          int cam_y, int pass, Image& out, Layer* layers, Layer layer) const {
     const Machine& m = (*scene.machine);
     const DataSegment& ds = m.ds;
     const std::uint16_t metatiles = ds.u16(Machine::kMetatileTable);
@@ -246,7 +277,9 @@ void Renderer::draw_layer(const Scene& scene, std::uint16_t layer_offset, int ro
                         const int plane = tx & 3, col = tx >> 2;
                         if (!(mask[plane * 2 + (ty >> 2)] & (0x80 >> ((ty & 3) * 2 + col)))) continue;
                         const int v = px[plane * 16 + ty * 2 + col];
-                        out.pixels[static_cast<std::size_t>(sy) * width + sx] = colour(scene.palette, v >= 16 ? v : v + ref.palette_row() * 16);
+                        const auto at = static_cast<std::size_t>(sy) * width + sx;
+                        out.pixels[at] = colour(scene.palette, v >= 16 ? v : v + ref.palette_row() * 16);
+                        if (layers) layers[at] = layer;
                     }
                 }
             }
@@ -258,7 +291,7 @@ void Renderer::draw_layer(const Scene& scene, std::uint16_t layer_offset, int ro
 // 0x40 (hidden). Pixel data is rows of [mask][8 pixels]; the pixel bytes form
 // the same Mode X planar square as the sprite banks.
 // sub_159F3: the parts of one priority, from the last part to the first.
-void Renderer::draw_parts(const Scene& scene, int cam_x, int cam_y, int priority, Image& out) const {
+void Renderer::draw_parts(const Scene& scene, int cam_x, int cam_y, int priority, Image& out, Layer* mask) const {
     const Machine& m = (*scene.machine);
     const DataSegment& ds = m.ds;
     const int width = out.width;
@@ -291,7 +324,9 @@ void Renderer::draw_parts(const Scene& scene, int cam_x, int cam_y, int priority
                 const int plane = scol & 3;
                 const std::uint8_t v = raw[static_cast<std::size_t>((plane * size + srow) * cols + (scol >> 2))];
                 if (!v) continue;
-                out.pixels[static_cast<std::size_t>(sy) * width + sx] = colour(scene.palette, v >= 16 ? v : v | base);  // like tiles: a set high nibble is an absolute colour
+                const auto at = static_cast<std::size_t>(sy) * width + sx;
+                out.pixels[at] = colour(scene.palette, v >= 16 ? v : v | base);  // like tiles: a set high nibble is an absolute colour
+                if (mask) mask[at] = Layer::Sprite;
             }
         }
     }
@@ -303,7 +338,7 @@ void Renderer::draw_parts(const Scene& scene, int cam_x, int cam_y, int priority
 // alternate font (ds:1CF6h bit 0x100, sub_15B2E) the cell is first redrawn
 // from the map tiles alone, covering sprites, and the glyph goes on top
 // where its mask is set.
-void Renderer::draw_text(const Scene& scene, int x0, const Image* tiles, Image& out) const {
+void Renderer::draw_text(const Scene& scene, int x0, const Image* tiles, Image& out, Layer* mask) const {
     const DataSegment& ds = (*scene.machine).ds;
     const bool alternate = ds.u16(0x1CF6) & 0x100;
     const auto& font = fonts_[alternate ? 1 : 0];
@@ -322,6 +357,7 @@ void Renderer::draw_text(const Scene& scene, int x0, const Image* tiles, Image& 
                     const bool set = g.mask[byte] & (0x80 >> bit);
                     if (!alternate || set) out.pixels[at] = colour(scene.palette, g.pixels[y * 8 + x]);
                     else if (tiles) out.pixels[at] = tiles->pixels[at];
+                    if (mask) mask[at] = Layer::Text;
                 }
         }
     }
