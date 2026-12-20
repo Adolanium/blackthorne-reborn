@@ -73,16 +73,19 @@ void Audio::handle(const VmEvent& event, const DataSegment& ds) {
         }
     }
     if (event.kind == VmEvent::Kind::StopAllSounds) {
+        if (music) music->stop_effect();
         std::lock_guard<std::mutex> lock(mutex_);
         voices_.clear();
         return;
     }
     if (event.kind != VmEvent::Kind::PlaySound && event.kind != VmEvent::Kind::StopSound) return;
-    if (!ds.u16(kSoundOn)) return;
+    if (event.kind == VmEvent::Kind::PlaySound && !ds.u16(kSoundOn)) return;
     const std::uint16_t v = ds.u16(static_cast<std::uint16_t>(kSoundTable + (event.id - 0x80) * 2));
     if (v == kNoSound || v == 0xFFFF) return;
     if (!(v & 0x8000)) {  // sub_197EA: an effect sequence played by the music driver
-        if (music && event.kind == VmEvent::Kind::PlaySound) music->play_effect(v);
+        if (!music) return;
+        if (event.kind == VmEvent::Kind::PlaySound) music->play_effect(v);
+        else music->stop_effect(v);
         return;
     }
     if (event.kind == VmEvent::Kind::PlaySound) play_sample(v & 0xFFF);

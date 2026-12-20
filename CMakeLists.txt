@@ -92,6 +92,14 @@ add_executable(btvmtests tests/vm_tests.cpp)
 target_link_libraries(btvmtests PRIVATE btengine)
 add_test(NAME vm COMMAND btvmtests)
 
+add_executable(btaudiotests tests/audio_tests.cpp)
+target_link_libraries(btaudiotests PRIVATE btaudio)
+set(BT_TEST_FONT "${tinysoundfont_SOURCE_DIR}/examples/florestan-subset.sf2")
+add_test(NAME audio COMMAND btaudiotests "${BT_TEST_FONT}")
+add_test(NAME hover_bomb COMMAND btaudiotests "${BT_TEST_FONT}"
+         "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")
+set_tests_properties(hover_bomb PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(btsoak tests/soak.cpp)
 target_link_libraries(btsoak PRIVATE btengine)
 

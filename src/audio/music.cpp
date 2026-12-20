@@ -134,7 +134,24 @@ void Music::send(std::uint8_t status, std::uint8_t d1, std::uint8_t d2) {
 #endif
 }
 
+// Discarding the track also discards its scheduled note-offs. Release just
+// the notes it started, since the song uses the same MIDI output.
+void Music::cancel_effect() {
+    if (!effect_.seq) return;
+    effect_.seq = nullptr;
+    for (int ch = 0; ch < 16; ++ch) {
+        for (int key = 0; key < 128; ++key) {
+            int& held = effect_notes_[ch][key];
+            while (held > 0) {
+                send(static_cast<std::uint8_t>(0x80 | ch), static_cast<std::uint8_t>(key), 0);
+                --held;
+            }
+        }
+    }
+}
+
 void Music::all_notes_off() {
+    effect_notes_ = {};
     for (int ch = 0; ch < 16; ++ch) {
         send(static_cast<std::uint8_t>(0xB0 | ch), 123, 0);  // all notes off
         send(static_cast<std::uint8_t>(0xB0 | ch), 121, 0);  // reset controllers
@@ -167,9 +184,19 @@ void Music::play_effect(int sequence) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (sequence < 0 || sequence >= static_cast<int>(effects_.size())) return;
+        cancel_effect();
         effect_ = {&effects_[sequence], now(), 0, false};
     }
     wake_.notify_all();
+}
+
+void Music::stop_effect(int sequence) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sequence != -1) {
+        if (sequence < 0 || sequence >= static_cast<int>(effects_.size())) return;
+        if (effect_.seq != &effects_[sequence]) return;
+    }
+    cancel_effect();
 }
 
 // Sends every event due by `time`; songs loop (from the FOR controller to
@@ -206,6 +233,12 @@ double Music::pump(double time) {
             if (due > time) {
                 next_due = std::min(next_due, due);
                 break;
+            }
+            if (t == &effect_ && e.data1 < 128) {
+                const int type = e.status & 0xF0;
+                int& held = effect_notes_[e.status & 0x0F][e.data1];
+                if (type == 0x90 && e.data2) ++held;
+                else if ((type == 0x80 || type == 0x90) && held > 0) --held;
             }
             send(e.status, e.data1, e.data2);
             ++t->next;

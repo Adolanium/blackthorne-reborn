@@ -38,7 +38,10 @@ cmake --build build --config Release
 cd build && ctest -C Release --output-on-failure
 ```
 
-The tests read the original DATA.DAT and are skipped if it is not installed.
+The VM and offline MIDI tests run without game data. The data and hover bomb
+tests use the original `DATA.DAT` and `BTHORNE.EXE` from the default Windows
+installation. The hover bomb test checks that the bomb opens a door and
+its travel sound stops with music turned off.
 
 ## Play
 

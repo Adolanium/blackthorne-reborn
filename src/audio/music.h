@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
@@ -38,6 +39,7 @@ public:
     void start();
     void stop();
     void play_effect(int sequence);  // a sequence of the MIDI effects bank
+    void stop_effect(int sequence = -1);  // -1 stops whichever effect is playing
 
     // SoundFont output: interleaved stereo float frames at kRate.
     static constexpr int kRate = 44100;
@@ -55,6 +57,7 @@ private:
     void run();
     double pump(double time);  // sends the events due by `time`; returns the next due time
     void send(std::uint8_t status, std::uint8_t d1, std::uint8_t d2);
+    void cancel_effect();  // caller holds the mutex
     void all_notes_off();
     double now() const;
     bool load_soundfont(const std::filesystem::path& path);
@@ -64,6 +67,7 @@ private:
     std::vector<MidiSequence> effects_;
     int loaded_ = -1;
     Track music_, effect_;
+    std::array<std::array<int, 128>, 16> effect_notes_{};  // outstanding note-ons by channel and key
 
     void* handle_ = nullptr;  // HMIDIOUT on Windows
     tsf* sf_ = nullptr;
