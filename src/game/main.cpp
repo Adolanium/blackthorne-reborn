@@ -19,6 +19,7 @@
 #include "audio/audio.h"
 #include "data/archive.h"
 #include "engine/game.h"
+#include "game/playback.h"
 #include "render/filters.h"
 #include "render/renderer.h"
 
@@ -76,15 +77,17 @@ public:
     }
     Filter filter = Filter::Sharp;
 
-    void present(const bt::Image& frame, bool flip = true) {
+    void present(const bt::Image& frame, bool flip = true, bool upload = true) {
         const bt::Image* image = &frame;
         if (filter == Filter::Smooth) {
-            bt::scale2x(frame, x2_);
-            bt::scale2x(x2_, x4_);
+            if (upload) {
+                bt::scale2x(frame, x2_);
+                bt::scale2x(x2_, x4_);
+            }
             image = &x4_;
         }
         source_ = fit(source_, image->width, image->height, SDL_TEXTUREACCESS_STREAMING);
-        SDL_UpdateTexture(source_, nullptr, image->pixels.data(), image->width * 4);
+        if (upload) SDL_UpdateTexture(source_, nullptr, image->pixels.data(), image->width * 4);
 
         int ww = 0, wh = 0;
         SDL_GetCurrentRenderOutputSize(sdl_, &ww, &wh);
@@ -105,11 +108,14 @@ public:
             SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_NEAREST);
         } else {
             SDL_SetTextureScaleMode(source_, SDL_SCALEMODE_NEAREST);
+            if (!prescaled_ || prescaled_->w != frame.width * whole || prescaled_->h != frame.height * whole) upload = true;
             prescaled_ = fit(prescaled_, frame.width * whole, frame.height * whole, SDL_TEXTUREACCESS_TARGET);
             SDL_SetTextureScaleMode(prescaled_, SDL_SCALEMODE_LINEAR);
-            SDL_SetRenderTarget(sdl_, prescaled_);
-            SDL_RenderTexture(sdl_, source_, nullptr, nullptr);
-            SDL_SetRenderTarget(sdl_, nullptr);
+            if (upload) {
+                SDL_SetRenderTarget(sdl_, prescaled_);
+                SDL_RenderTexture(sdl_, source_, nullptr, nullptr);
+                SDL_SetRenderTarget(sdl_, nullptr);
+            }
             shown = prescaled_;
         }
         SDL_SetRenderDrawColor(sdl_, 0, 0, 0, 255);
@@ -255,21 +261,24 @@ void save_settings(const std::filesystem::path& path, const Settings& s) {
 
 }  // namespace
 
-// blackthorne [DATA.DAT] [--filter 0-3] [--wide 0|1] [--level hex]
-//             [--size WxH --ticks N --shot out.bmp [--input spec] [--keys frame:TEXT]] [--size WxH --ticks N --shot out.bmp]
-// The last three render one frame after N ticks to a BMP and exit (for tests).
+// --shot runs a scripted sequence. --route runs the C1 playback check.
 int main(int argc, char** argv) {
     std::filesystem::path data_path = kDefaultData;
-    int wide_arg = -1, filter_arg = -1, level_arg = 0, ticks_arg = 0, width = bt::Renderer::kScreenWidth * 4, height = bt::Renderer::kScreenHeight * 4;
-    std::string shot, input_spec, keys_spec;
+    int wide_arg = -1, filter_arg = -1, level_arg = 0, width = bt::Renderer::kScreenWidth * 4, height = bt::Renderer::kScreenHeight * 4;
+    bt::Playback playback;
+    std::string input_spec, keys_spec;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const char* next = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--filter") filter_arg = std::atoi(next), ++i;
         else if (a == "--wide") wide_arg = std::atoi(next), ++i;
         else if (a == "--level") level_arg = static_cast<int>(std::strtol(next, nullptr, 16)), ++i;
-        else if (a == "--ticks") ticks_arg = std::atoi(next), ++i;
-        else if (a == "--shot") shot = next, ++i;
+        else if (a == "--ticks") playback.ticks = std::atoi(next), ++i;
+        else if (a == "--shot") playback.shot = next, ++i;
+        else if (a == "--route") playback.route = next, ++i;
+        else if (a == "--resume") playback.resume = true;
+        else if (a == "--record") playback.record = true;
+        else if (a == "--pace") playback.pace = true;
         else if (a == "--input") input_spec = next, ++i;
         else if (a == "--keys") keys_spec = next, ++i;
         else if (a == "--size") {
@@ -280,6 +289,7 @@ int main(int argc, char** argv) {
         }
         else data_path = a;
     }
+    if (playback.route.empty() && (playback.resume || playback.record || playback.pace)) return 2;
     std::unique_ptr<bt::Archive> archive;
     std::unique_ptr<bt::Game> game;
     try {
@@ -287,7 +297,9 @@ int main(int argc, char** argv) {
         game = std::make_unique<bt::Game>(*archive, data_path.parent_path() / "BTHORNE.EXE");
         game->boot();
         if (level_arg) game->start_level(level_arg);
+        if (playback.active()) playback.prepare(*game, input_spec, keys_spec);
     } catch (const std::exception& ex) {
+        if (playback.active()) { std::fprintf(stderr, "%s\n", ex.what()); return 2; }
         fail(std::string(ex.what()) + "\n\nUsage: blackthorne <path to BTHORNE/DATA.DAT>");
         return 1;
     }
@@ -297,24 +309,24 @@ int main(int argc, char** argv) {
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) return 1;
     SDL_Gamepad* pad = nullptr;
-    const char* pref = SDL_GetPrefPath("Adolanium", "BlackthorneReborn");
+    char* pref = playback.active() ? nullptr : SDL_GetPrefPath("Adolanium", "BlackthorneReborn");
     const std::filesystem::path save_path = std::filesystem::path(pref ? pref : "") / "quicksave.bts";
     const std::filesystem::path settings_path = std::filesystem::path(pref ? pref : "") / "settings.ini";
     // The game's own progress file (the original's d:\savegame.000): the 4
     // characters of the last level password, read by CONTINUE (opcode FB).
     const std::filesystem::path password_path = std::filesystem::path(pref ? pref : "") / "savegame.000";
-    game->vm().load_password_ = [password_path](std::array<char, 4>& pw) {
+    if (!playback.active()) game->vm().load_password_ = [password_path](std::array<char, 4>& pw) {
         std::ifstream in(password_path, std::ios::binary);
         return static_cast<bool>(in.read(pw.data(), 4));
     };
-    SDL_free(const_cast<char*>(pref));
+    SDL_free(pref);
     SDL_Window* window = nullptr;
     SDL_Renderer* sdl = nullptr;
     if (!SDL_CreateWindowAndRenderer("Blackthorne Reborn", width, height,
-                                     shot.empty() ? SDL_WINDOW_RESIZABLE : SDL_WINDOW_HIDDEN, &window, &sdl))
+                                     playback.active() ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE, &window, &sdl))
         return 1;
-    SDL_SetRenderVSync(sdl, 1);
-    Settings settings = load_settings(settings_path);
+    SDL_SetRenderVSync(sdl, playback.active() ? 0 : 1);
+    Settings settings = playback.active() ? Settings{} : load_settings(settings_path);
     audio.open();  // the game runs silently if there is no audio device
     if (music.open(find_soundfont(settings, settings_path.parent_path()))) audio.music = &music;
     auto display = std::make_unique<Display>(sdl);
@@ -329,7 +341,7 @@ int main(int argc, char** argv) {
         bool keep_running = true;
         for (const bt::VmEvent& ev : game->vm().events()) {
             if (ev.kind == bt::VmEvent::Kind::Quit) keep_running = false;
-            if (ev.kind == bt::VmEvent::Kind::SavePassword) {  // sub_10C0D writes ds:64E7h
+            if (!playback.active() && ev.kind == bt::VmEvent::Kind::SavePassword) {  // sub_10C0D writes ds:64E7h
                 const bt::DataSegment& ds = game->machine().ds;
                 const char pw[4] = {static_cast<char>(ds.u8(0x64E7)), static_cast<char>(ds.u8(0x64E8)),
                                     static_cast<char>(ds.u8(0x64E9)), static_cast<char>(ds.u8(0x64EA))};
@@ -340,56 +352,36 @@ int main(int argc, char** argv) {
         game->vm().events().clear();
         return keep_running;
     };
-    if (!shot.empty()) {
-        // Headless run: the same ticks, events, rendering and presentation as
-        // the interactive loop, frame after frame, then the last frame saved.
+    if (playback.active()) {
         bt::Image frame;
-        // Scripted input as bttrace takes it ("from-to:hexbits,..."; tick k
-        // uses the bits at k - 1) and typed text ("frame:TEXT", one key per
-        // frame from that frame on).
-        struct Span { int from, to; unsigned bits; };
-        std::vector<Span> spans;
-        for (std::size_t pos = 0; pos < input_spec.size();) {
-            std::size_t end = input_spec.find(',', pos);
-            if (end == std::string::npos) end = input_spec.size();
-            const std::string part = input_spec.substr(pos, end - pos);
-            char* p = nullptr;
-            Span s{};
-            s.from = static_cast<int>(std::strtol(part.c_str(), &p, 10));
-            if (*p == '-') s.to = static_cast<int>(std::strtol(p + 1, &p, 10));
-            if (*p == ':') {
-                s.bits = static_cast<unsigned>(std::strtoul(p + 1, nullptr, 16));
-                spans.push_back(s);
-            }
-            pos = end + 1;
-        }
-        int keys_from = -1;
-        std::string keys;
-        if (const std::size_t colon = keys_spec.find(':'); colon != std::string::npos) {
-            keys_from = std::atoi(keys_spec.c_str());
-            keys = keys_spec.substr(colon + 1);
-        }
-        for (int t = 1; t <= ticks_arg; ++t) {
-            unsigned bits = 0;
-            for (const Span& s : spans)
-                if (s.from <= t - 1 && t - 1 <= s.to) bits |= s.bits;
-            game->set_input(static_cast<std::uint16_t>(bits));
-            const int k = t - 1 - keys_from;
-            if (keys_from >= 0 && k >= 0 && k < static_cast<int>(keys.size())) game->type_key(keys[static_cast<std::size_t>(k)]);
-            try {
+        const bool profile = !playback.route.empty();
+        bool ok = true;
+        try {
+            for (int tick = playback.first_tick(); tick < playback.ticks; ++tick) {
+                if (profile) playback.begin_frame();
+                playback.input(*game, tick);
                 game->tick();
-            } catch (const std::exception& ex) {
-                std::fprintf(stderr, "engine error at tick %d: %s\n", t, ex.what());
-                return 2;
+                const bool running = handle_events();
+                playback.checkpoint(*game, tick);
+                renderer.render_screen(*game, frame, render_opt);
+                const int passes = profile ? std::clamp(game->frame_retraces(), 1, 8) : 1;
+                for (int pass = 0; pass < passes; ++pass) {
+                    if (pass) playback.begin_frame();
+                    display->present(frame, false, pass == 0);
+                    if (!pass && (profile || !running || tick + 1 == playback.ticks))
+                        playback.capture(sdl, frame, tick);
+                    if (profile) {
+                        if (!SDL_RenderPresent(sdl)) throw std::runtime_error(SDL_GetError());
+                        playback.presented(*game, tick, pass);
+                    }
+                }
+                if (!running) break;
             }
-            const bool keep_running = handle_events();
-            renderer.render_screen(*game, frame, render_opt);
-            display->present(frame, false);
-            if (!keep_running) break;
+            playback.finish();
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "playback error: %s\n", ex.what());
+            ok = false;
         }
-        SDL_Surface* pixels = SDL_RenderReadPixels(sdl, nullptr);
-        const bool ok = pixels && SDL_SaveBMP(pixels, shot.c_str());
-        SDL_DestroySurface(pixels);
         display.reset();
         SDL_DestroyRenderer(sdl);
         SDL_DestroyWindow(window);
@@ -404,14 +396,18 @@ int main(int argc, char** argv) {
     bt::Image frame;
     double acc = 0;
     Uint64 last = SDL_GetTicksNS();
+    bool dirty = true;
     for (bool running = true; running;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_RENDER_TARGETS_RESET ||
+                e.type == SDL_EVENT_RENDER_DEVICE_RESET) dirty = true;
             if (e.type == SDL_EVENT_QUIT) running = false;
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F11)
                 SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F8) {
                 display->filter = static_cast<Filter>((static_cast<int>(display->filter) + 1) % static_cast<int>(Filter::Count));
+                dirty = true;
                 settings.filter = display->filter;
                 save_settings(settings_path, settings);
                 SDL_SetWindowTitle(window, (std::string("Blackthorne Reborn - ") + kFilterNames[static_cast<int>(display->filter)]).c_str());
@@ -422,6 +418,7 @@ int main(int argc, char** argv) {
                 else if (k >= SDLK_0 && k <= SDLK_9) game->type_key(static_cast<char>('0' + (k - SDLK_0)));
             }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F7) {
+                dirty = true;
                 settings.wide = !settings.wide;
                 render_opt.extra = settings.wide ? bt::kWideExtra : 0;
                 save_settings(settings_path, settings);
@@ -435,7 +432,7 @@ int main(int argc, char** argv) {
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && (e.key.key == SDLK_F5 || e.key.key == SDLK_F9)) {
                 try {
                     if (e.key.key == SDLK_F5) game->save_state(save_path);
-                    else game->load_state(save_path);
+                    else { game->load_state(save_path); dirty = true; }
                     SDL_SetWindowTitle(window, e.key.key == SDLK_F5 ? "Blackthorne Reborn - saved" : "Blackthorne Reborn - loaded");
                 } catch (const std::exception& ex) {
                     SDL_SetWindowTitle(window, (std::string("Blackthorne Reborn - ") + ex.what()).c_str());
@@ -455,12 +452,14 @@ int main(int argc, char** argv) {
                 running = false;
                 break;
             }
+            dirty = true;
             if (!handle_events()) running = false;
         }
         if (acc > frame_seconds(*game) * 5) acc = 0;  // don't spiral after a stall
 
-        renderer.render_screen(*game, frame, render_opt);
-        display->present(frame);
+        if (dirty) renderer.render_screen(*game, frame, render_opt);
+        display->present(frame, true, dirty);
+        dirty = false;
     }
     if (pad) SDL_CloseGamepad(pad);
     display.reset();

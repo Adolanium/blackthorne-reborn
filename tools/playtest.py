@@ -7,12 +7,11 @@ run passes when the game exits cleanly and the last frame is not blank.
 Also plays from boot through the title into the first level.
 
 Usage: python playtest.py <blackthorne.exe> <BTHORNE dir> <work dir> [--frames N]
-Your savegame.000 is backed up and restored around the runs.
+Scripted runs never access player settings or saves.
 """
 import argparse
 import os
 import random
-import shutil
 import struct
 import subprocess
 import sys
@@ -67,25 +66,16 @@ def main():
     ap.add_argument('work')
     ap.add_argument('--frames', type=int, default=4000)
     args = ap.parse_args()
-    save = os.path.join(os.environ.get('APPDATA', ''), 'Adolanium', 'BlackthorneReborn', 'savegame.000')
-    backup = save + '.playtest-backup'
-    if os.path.exists(save):
-        shutil.copy2(save, backup)
+    os.makedirs(args.work, exist_ok=True)
     failures = 0
-    try:
-        ok, note = run(args.game, args, ['--input', ','.join(['400-403:1', '600-603:1'] + schedule(1, 800, args.frames))], 'boot')
+    ok, note = run(args.game, args, ['--input', ','.join(['400-403:1', '600-603:1'] + schedule(1, 800, args.frames))], 'boot')
+    failures += not ok
+    print('boot -> title -> new game: %s (%s)' % ('ok' if ok else 'FAILED', note), flush=True)
+    for level in sorted(passwords(os.path.join(args.data_dir, 'BTHORNE.EXE'))):
+        ok, note = run(args.game, args, ['--level', '%X' % level, '--input', ','.join(schedule(level, 30, args.frames))],
+                       'level_%X' % level)
         failures += not ok
-        print('boot -> title -> new game: %s (%s)' % ('ok' if ok else 'FAILED', note), flush=True)
-        for level in sorted(passwords(os.path.join(args.data_dir, 'BTHORNE.EXE'))):
-            ok, note = run(args.game, args, ['--level', '%X' % level, '--input', ','.join(schedule(level, 30, args.frames))],
-                           'level_%X' % level)
-            failures += not ok
-            print('level %X: %s (%s)' % (level, 'ok' if ok else 'FAILED', note), flush=True)
-    finally:
-        if os.path.exists(backup):
-            shutil.move(backup, save)
-        elif os.path.exists(save):
-            os.remove(save)
+        print('level %X: %s (%s)' % (level, 'ok' if ok else 'FAILED', note), flush=True)
     print('%d run(s) failed' % failures)
     return 1 if failures else 0
 
