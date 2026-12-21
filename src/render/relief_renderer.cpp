@@ -134,9 +134,10 @@ void ReliefRenderer::prepare(const Scene& scene, int level, RenderOptions opt, b
     c.shake_y=opt.shake ? float(ds.s16(0x346)) : 0;
     replace_.assign(w*h,0);
     d.actors.vertices.clear();
+    d.fitted=false;
     if (opt.sprites) {
         actor_lights(c,view,flashes);
-        figures(view,d.actors,replace_);
+        d.fitted=figures(view,d.actors,replace_,&poses_);
     }
     classify(d,view,replace_);
     // Map mutations such as a breach change the geometry. The actor pool,
@@ -166,7 +167,9 @@ bool ReliefRenderer::open(SDL_Renderer* sdl, const std::filesystem::path& packs,
     last_level_=-1;
     try {
         device_=relief::open_device(sdl,packs,materials);
+        if (device_) poses_.load(packs/"relief"/"player.btf");
     } catch (const std::exception& ex) {
+        close();
         SDL_Log("3D presentation unavailable: %s",ex.what());
     }
     return bool(device_);

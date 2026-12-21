@@ -11,6 +11,7 @@ cbuffer Scene : register(b0) {
     float lightCount; float hasFar; float hasRock; float trim;
     float2 pageSize; float dim; float detailSide;
     Lamp lights[16];
+    float4 actorRect;
 };
 Texture2D<float4> original:register(t0);
 Texture2D<float4> tiles:register(t1);
@@ -23,6 +24,7 @@ Texture2D<float4> panel:register(t7);
 Texture2D<float4> sill:register(t8);
 Texture2D<float4> relief:register(t9);
 Texture2D<float4> lit:register(t10);
+Texture2D<float4> actors:register(t11);
 SamplerState filtered:register(s0);
 
 struct Vertex {
@@ -142,17 +144,29 @@ float4 materialPS(Surface v,bool actor) {
     float3 rim=mist()*float3(.9,1.25,1.42);
     float shine=lerp(72,7,rough);
     float spec=.46*(1-rough)+metal*.47;
+    float fidelity=1;
+    if(actor) {
+        // A normal that turns sharply within one display pixel can only
+        // support a broad highlight. Widen and attenuate that lobe while
+        // leaving the brushed faces of the gun and buckles intact.
+        float3 dx=ddx_coarse(n), dy=ddy_coarse(n);
+        float variance=min(1,dot(dx,dx)+dot(dy,dy));
+        fidelity=rcp(1+1.6*variance);
+        float spread=rcp(1+.085*shine*variance);
+        shine=max(5,shine*spread);
+        spec*=spread;
+    }
     float3 h=normalize(k+float3(0,0,1));
     float3 outc=c*(hemi+key*diff*1.15+float3(.24,.18,.14)*saturate(n.x));
     outc+=key*pow(saturate(dot(n,h)),shine)*spec*lerp(float3(1,1,1),c,metal);
     float edge=pow(saturate(1-abs(n.z)),2)*saturate(-n.y+n.x*.65+.31);
-    outc+=rim*edge*(actor?.91:.38);
+    outc+=rim*edge*(actor?.78*fidelity:.38);
     float3 fill=localLights(c,n,v.pos,shine,spec);
     if(actor) {
         // A flash can light the silhouette without losing facial detail.
         outc+=min(fill*.35,(1-saturate(outc))*.42);
         outc+=.09*c+.12*c*max(0,n.z);
-        outc+=.24*rim*pow(saturate(dot(n,normalize(float3(.8,-.5,-.21)))),3);
+        outc+=.24*fidelity*rim*pow(saturate(dot(n,normalize(float3(.8,-.5,-.21)))),3);
     } else {
         outc+=fill;
         if(v.pos.z<7 && metal<.41) {
@@ -171,10 +185,24 @@ float4 materialPS(Surface v,bool actor) {
         }
     }
     outc+=c*v.material.z;
-    return float4(outc,(actor?200:64)+v.pos.z);
+    return float4(outc,actor ? 1 : 64+v.pos.z);
 }
 float4 stonePS(Surface v):SV_Target {return materialPS(v,false);}
-float4 actorPS(Surface v):SV_Target {return materialPS(v,true);}
+// Evaluate the interpolants at each covered sample, including fragments
+// of a thin strand or crease whose triangle misses the pixel centre.
+float4 actorPS(float4 clip:SV_Position, sample float3 pos:TEXCOORD0,
+               sample float3 n:TEXCOORD1, sample float3 color:TEXCOORD2,
+               sample float3 material:TEXCOORD3):SV_Target {
+    Surface v={clip,pos,n,color,material};
+    return materialPS(v,true);
+}
+
+float4 actorAt(float2 pixel) {
+    // Resolve averages opaque actor samples and transparent black. This
+    // gives premultiplied colour and coverage without a second alpha pass.
+    if(any(pixel<actorRect.xy) || any(pixel>=actorRect.zw)) return 0;
+    return actors.Load(int3(pixel-actorRect.xy,0));
+}
 
 // Retain the original horizon and value groups. A view into the distant
 // atmosphere has a smaller motion scale than the nearest terrain.
@@ -308,15 +336,16 @@ float4 scenePS(float4 coord:SV_Position):SV_Target {
         return float4(ruby+float3(.38,.22,.16)*shine,-1);
     }
     bool cover=(tag.y==4 || tag.y==3);
-    bool figure=mesh.a>130 && !cover;
+    float4 actor=(sprite || cover) ? 0 : actorAt(coord.xy);
+    bool opaque=actor.a>=1;
     bool rock=mesh.a>0 && mesh.a<130;
     bool water=tag.z==2;
     float3 base=tiles.SampleLevel(filtered,p/extent,0).rgb;
     float3 tile=tiles.Load(int3(p,0)).rgb;
     float3 color;
     float z;
-    if(figure && !sprite) {
-        color=mesh.rgb; z=mesh.a;
+    if(opaque) {
+        color=0; z=200;
     } else if(sprite) {
         // Unmodelled effects retain the source palette and original order.
         float2 uv=p/extent;
@@ -368,7 +397,7 @@ float4 scenePS(float4 coord:SV_Position):SV_Target {
         z=50;
     }
 
-    if(!figure && !sprite) {
+    if(!opaque && !sprite) {
         float exposure=1;
         float occluded=0, moist=0;
         float3 bounce=0;
@@ -377,12 +406,14 @@ float4 scenePS(float4 coord:SV_Position):SV_Target {
             float2 q=p+float2(cos(angle),sin(angle))*(1.1+.74*i);
             uint4 next=tags.Load(int3(clamp(q,0,extent-1),0));
             float a=relief.Load(int3(clamp(q*4,0,extent*4-1),0)).a;
-            if((a>130 || next.w!=0) && q.y<=p.y) occluded+=.125;
+            if(q.y<=p.y && next.y!=3 && next.y!=4 && next.y!=6 && (next.y!=5 || next.w!=0)) {
+                float coverage=actorAt(q*4).a;
+                occluded+=coverage*(q.x<=p.x ? .245 : .125);
+            }
             if(z<30 && next.z==0) exposure-=.071;
             if(rock && a>z+1.2 && a<130) exposure-=.064;
             if(next.z==2) moist+=.125;
             if(next.z==1 && rock) bounce+=mist()*.028;
-            if(a>130 && q.y<=p.y && q.x<=p.x) occluded+=.12;
         }
         if(!water && region==0 && moist>0) {
             float wet=noise((p+origin)*float2(.35,.173)+float2(0,tick*.12));
@@ -401,7 +432,7 @@ float4 scenePS(float4 coord:SV_Position):SV_Target {
         float glow=src.source.w*a*a/(1+.023*r2);
         if(src.tint.w==1) {
             glow*=.93+.07*cos(tick*.51+diff.y*.17);
-            if(!figure && !sprite) {
+            if(!opaque && !sprite) {
                 color+=sparks(p,src.source.xy,.021,20);
                 if(abs(diff.x)<6 && diff.y<5 && diff.y> -14) {
                     float y=(4-diff.y)/18;
@@ -412,8 +443,9 @@ float4 scenePS(float4 coord:SV_Position):SV_Target {
                 }
             }
         }
-        color+=src.tint.rgb*glow*(figure?.038:.42);
-        if(src.tint.w==1 && !figure && !sprite) {
+        color+=src.tint.rgb*glow*.42;
+        actor.rgb+=src.tint.rgb*glow*(.038*actor.a);
+        if(src.tint.w==1 && !opaque && !sprite) {
             float air=saturate(1-length(diff*float2(.032,.024)));
             color+=float3(1,.35,.058)*air*air*.32;
         }
@@ -428,7 +460,11 @@ float4 scenePS(float4 coord:SV_Position):SV_Target {
         color+=float3(.61,.84,1)*saturate(1-dot(delta,delta)*4)*
                (.28+.25*sin(tick*.04+seed*41))*step(.76,seed);
     }
-    return float4(color,z);
+    // At an outer edge, uncovered samples see the fully shaded room,
+    // including water, shadows, particles and torch glow. Carry coverage
+    // into the finish pass to avoid a bloom discontinuity on the edge.
+    color=actor.rgb+color*(1-actor.a);
+    return float4(color,sprite ? 200 : actor.a>0 ? 130+70*actor.a : z);
 }
 float4 finishPS(float4 coord:SV_Position):SV_Target {
     float2 p=coord.xy*.25+shake;
@@ -446,7 +482,8 @@ float4 finishPS(float4 coord:SV_Position):SV_Target {
             bloom+=max(0,shade.rgb-.65)*step(0,shade.a);
             if(i<4) fine+=lit.SampleLevel(filtered,at+dir*.26/pageSize,0).rgb;
         }
-        color=lerp(color,fine*.25,here.a>130?.085:.15)+bloom*(here.a>130?.009:.031);
+        float coverage=saturate((here.a-130)/70);
+        color=lerp(color,fine*.25,lerp(.15,.085,coverage))+bloom*lerp(.031,.009,coverage);
         if(dim!=0) color*=1-.36*smoothstep(0,30,max(active-p.x,p.x-active-256));
         float2 v=(p/extent-.5)*float2(1,.94);
         color*=1-.53*dot(v,v);

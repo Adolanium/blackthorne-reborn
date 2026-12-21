@@ -152,6 +152,41 @@ reveal neighbouring tiles without enabling actors in the next room.
   the SDL device. Normal play presents the resulting texture directly.
   Recording reads it back once per simulation tick.
 
+### Player meshes
+
+Relief loads an optional `packs/relief/player.btf` when entering the mode.
+The player pose comes from the displayed page. Using the live script state
+here can put a weapon change one tick ahead of the hands. The renderer
+checks that the two 16×16 head cells and the 32×32 body still form one
+32×48 frame in the player bank. A left-facing pose reflects positions,
+normals and triangle winding. Missing poses, displaced cells or an invalid
+pack leave the normal outline reconstruction in use. Collision, frame
+holds and saves are independent of mesh selection.
+
+Actors share a separate depth buffer. The renderer limits drawing to the
+rectangle containing the actors and requests four samples per pixel,
+then two, then one, depending on device support and allocation. Resolving
+over transparent black preserves fractional edge coverage. The compositor
+keeps foreground tiles, text and uncovered effects in front.
+
+The pack format is little-endian, with a 64 MiB file limit.
+
+- Start with four bytes `BTF1` and a 16-bit unsigned pose count (1–1024).
+- For each pose, write a unique 16-bit frame ID, a 16-bit vertex count
+  (at least three) and a 32-bit index count (a positive multiple of three,
+  at most 300,000). Counts and indices are unsigned.
+- Each 18-byte vertex contains three signed 16-bit position components
+  scaled by 512, three signed 16-bit unit normal components scaled by
+  32,767, then six bytes for red, green, blue, roughness, metalness and
+  a reserved zero. Position bounds in frame coordinates are −2 to 34
+  for x, −2 to 50 for y and 10 to 35 for z. The origin is the top left,
+  y increases downwards and larger z is closer to the viewer.
+- Follow the vertices of each pose with its zero-based 16-bit triangle
+  indices. Out-of-range indices, truncated records and trailing bytes
+  invalidate the entire pack.
+
+Keep packs, authoring files and captures outside version control.
+
 ### Local maps
 
 The optional `packs/relief` directory has two opaque RGB BMPs. Each is a

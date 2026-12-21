@@ -50,7 +50,8 @@ struct View {
     std::span<const std::uint8_t> layers, terrain; // page and tiles, one Layer per pixel
     int width, height, x, y, back_x, back_y, shift, level, area, phase;
 };
-void figures(const View& view, Mesh& mesh, std::span<std::uint8_t> replace);
+class PosePack;
+bool figures(const View& view, Mesh& mesh, std::span<std::uint8_t> replace, const PosePack* poses = nullptr);
 void scenery(const View& view, Mesh& mesh);
 void fixtures(const View& view, Mesh& mesh);
 

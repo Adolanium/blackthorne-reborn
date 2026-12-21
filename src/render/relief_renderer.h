@@ -1,6 +1,6 @@
 #pragma once
 
-#include "render/relief.h"
+#include "render/pose_pack.h"
 #include "render/materials.h"
 #include <filesystem>
 #include <memory>
@@ -27,7 +27,7 @@ struct Draw {
     Image page, tiles, hud;
     std::vector<std::uint32_t> tags;
     Mesh room, actors;
-    bool changed = true;
+    bool changed = true, fitted = false;
 };
 
 class Device {
@@ -46,8 +46,9 @@ class ReliefRenderer {
 public:
     explicit ReliefRenderer(const Renderer& renderer) : base_(renderer) {}
     bool open(SDL_Renderer* sdl, const std::filesystem::path& packs, const Materials& materials);
-    void close() { device_.reset(); }
+    void close() { device_.reset(); poses_ = {}; }
     unsigned assets() const { return device_ ? device_->assets() : 0; }
+    std::size_t pose_count() const { return poses_.size(); }
     bool available() const { return bool(device_); }
     SDL_Texture* render(const Game& game, const RenderOptions& options, bool flashes, Image* capture);
     void prepare(const Scene& scene, int level, RenderOptions options, bool flashes);
@@ -58,6 +59,7 @@ private:
     std::unique_ptr<relief::Device> device_;
     Renderer::Layers layers_{};
     relief::Draw frame_;
+    relief::PosePack poses_;
     std::vector<std::uint8_t> replace_;
     std::vector<std::uint32_t> key_;
     int last_level_ = -1, last_x_ = -1, last_y_ = -1, last_width_ = -1;
