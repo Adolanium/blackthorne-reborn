@@ -26,12 +26,28 @@ float position(const DataSegment& ds, int x) {
     return std::clamp((x - ds.s16(0x1B4E) - 128) / 320.f, -.4f, .4f);
 }
 
-int source_x(const DataSegment& ds, int type) {
+int actor_slot(const DataSegment& ds, int type) {
     for (int s = 0; s < std::min<int>(ds.s16(ds_addr::kActorEnd), 0x28); s += 2) {
-        if (ds.field(field::kScriptSeg, s) && ds.field(field::kType, s) == type)
-            return ds.field(field::kX, s);
+        if (ds.field(field::kScriptSeg, s) && ds.field(field::kType, s) == type) return s;
     }
-    return ds.s16(0x1B4E) + 128;
+    return -1;
+}
+
+int source_x(const DataSegment& ds, int type) {
+    const int slot = actor_slot(ds, type);
+    return slot >= 0 ? ds.field(field::kX, slot) : ds.s16(0x1B4E) + 128;
+}
+
+// Sample the direct path at half-cell intervals, excluding the endpoints.
+// A solid wall or closed door shades the source. Ladders and ledges do not.
+bool obstructed(const Machine& m, int x, int y, int dx, int dy) {
+    const int steps = std::min(48, (std::max(std::abs(dx), std::abs(dy)) + 7) / 8);
+    for (int n = 1; n < steps; ++n) {
+        const auto cell = m.pixel_class(static_cast<std::uint16_t>(x + n * dx / steps),
+                                        static_cast<std::uint16_t>(y + n * dy / steps));
+        if (cell == 1 || cell == 2) return true;
+    }
+    return false;
 }
 
 // The supplied samples carry the familiar attack and mechanical timing.
@@ -132,19 +148,28 @@ void Foley::trigger(Cue cue, float gain, int delay, float pan) {
     const float rate = rates[variants_[cue]++ % std::size(rates)];
     const float start = -static_cast<float>(delay);
     const int owner = cue == Shot ? 0xAD : cue == Blast ? 0xB3 : 0;
-    voices_[voice_++ % voices_.size()] = {&sounds_[cue], start, rate, gain, pan, 1, 0, owner};
+    auto add = [&](const Clip& clip, float level) {
+        auto& voice = voices_[voice_++ % voices_.size()];
+        voice = {};
+        voice.clip = &clip;
+        voice.owner = owner;
+        voice.paths[0] = {start, rate, level, pan};
+        // Preserve dry attacks. Nearby hard surfaces also reflect the
+        // recorded contact layer, at less level than a ballistic impulse.
+        const float send = owner ? 1.f : cue == Gear ? .38f : .69f;
+        for (int side = 0; side < 2; ++side) {
+            const auto& wall = walls_[side];
+            if (wall.gain == 0) continue;
+            const float direction = side ? .73f : -.73f;
+            const float distance = static_cast<float>(wall.delay) * (1 - direction * pan);
+            voice.paths[1 + side] = {
+                start - distance, rate * .95f, level * wall.gain * send, direction, owner ? .12f : .29f
+            };
+        }
+    };
+    add(sounds_[cue], gain);
     if (cue < layers_.size() && !layers_[cue].empty())
-        voices_[voice_++ % voices_.size()] = {&layers_[cue], start, rate, gain * 0.85f, pan};
-    if (!owner) return;
-    for (int side = 0; side < 2; ++side) {
-        const auto& wall = walls_[side];
-        if (wall.gain == 0) continue;
-        const float direction = side ? .73f : -.73f;
-        const float distance = static_cast<float>(wall.delay) * (1 - direction * pan);
-        voices_[voice_++ % voices_.size()] = {
-            &sounds_[cue], -distance, rate * .95f, gain * wall.gain, direction, .12f, 0, owner
-        };
-    }
+        add(layers_[cue], gain * .85f);
 }
 
 void Foley::stop(int id) {
@@ -177,8 +202,8 @@ Foley::Source Foley::play(int id, const DataSegment& ds) {
             if (run) trigger(Gear, 0.046f, 1030, player);
             break;
         }
-        case 0x93: case 0x92: trigger(Gear, 0.098f, 0, player); break;  // draw / post-shot action
-        case 0x97: trigger(Gear, 0.057f, 0, player); break;  // pull up
+        case 0x93: case 0x92: trigger(Gear, 0.098f, 0, player); return {player, 1};  // draw / post-shot action
+        case 0x97: trigger(Gear, 0.057f, 0, player); return {player, 1};  // pull up
         case 0xAD: case 0xB3: {
             // Localize the muzzle or explosion, including backward shots.
             const bool shot = id == 0xAD;
@@ -186,7 +211,12 @@ Foley::Source Foley::play(int id, const DataSegment& ds) {
             trigger(shot ? Shot : Blast, shot ? .76f : .70f, 0, pan);
             return {pan, shot ? .73f : .58f};
         }
-        case 0x8E: trigger(Strike, 0.20f, 0, position(ds, source_x(ds, 0x06))); break;
+        case 0x8E: {
+            const int target = source_x(ds, 0x06);
+            const float pan = position(ds, target);
+            trigger(Strike, .20f, 0, pan);
+            return {pan, 1};
+        }
     }
     return {};
 }
@@ -203,8 +233,8 @@ void Foley::reset() {
     water_ = {};
     walls_ = {};
     fragments_ = 0;
-    travel_pan_ = door_pan_ = 0;
-    phase_ = motion_ = travel_gain_ = debris_gain_ = drift_ = 0;
+    travel_ = {};
+    door_pan_ = debris_gain_ = 0;
     seed_ = 0x17CE;
 }
 
@@ -213,6 +243,26 @@ void Foley::acoustics(const Game& game) {
     const auto& ds = m.ds;
     const int listener = ds.field(field::kX, 0);
     const int ear = ds.field(field::kY, 0) - 8;
+    travel_.level = 0;
+    if (rolling_) {
+        const int slot = actor_slot(ds, 0x19);
+        if (slot >= 0) {
+            const int x = ds.field(field::kX, slot);
+            const int dx = x - listener, dy = ds.field(field::kY, slot) - ear;
+            const float distance = std::hypot(static_cast<float>(dx), static_cast<float>(dy));
+            const bool covered = obstructed(m, listener, ear, dx, dy);
+            travel_.target_pan = std::clamp(position(ds, x) + dx / 760.f, -.55f, .55f);
+            travel_.level = (covered ? .89f : 1.14f) / (1 + distance / 260);
+            travel_.cutoff = (covered ? .13f : .72f) / (1 + distance / 185);
+        }
+    }
+
+    // An overhang shelters the player from rain or wind without changing
+    // the material underfoot. Three rays soften the edge at a doorway.
+    wind_.exposure = 1;
+    if (room_ == Area::Forest || room_ == Area::Waste)
+        for (int offset : {-64, 0, 64})
+            if (obstructed(m, listener, ear, offset, -112)) wind_.exposure -= .20f;
     walls_ = {};
     if (room_ == Area::Mine || room_ == Area::Keep) {
         // The near wall returns a short, loud reflection. Check the live
@@ -242,7 +292,8 @@ void Foley::acoustics(const Game& game) {
             if (cell != 0x164 && cell != 0x166 && cell != 0x169 && cell != 0x16D && cell != 0x18B) continue;
             const int cx = tx * 16 + 8;
             const float dx = (cx - listener) / 95.f, dy = (ty * 16 + 8 - ear) / 148.f;
-            const float level = 1 / (1 + dx * dx + dy * dy);
+            const bool covered = obstructed(m, listener, ear, cx - listener, ty * 16 + 8 - ear);
+            const float level = (covered ? .38f : 1.f) / (1 + dx * dx + dy * dy);
             weight += level;
             balance += level * std::clamp(position(ds, cx) + .23f * dx, -.65f, .65f);
         }
@@ -267,7 +318,6 @@ void Foley::update(const Game& game, bool travelling) {
         fragments_ = 0;
     }
     rolling_ = travelling && room_ != Area::Quiet;
-    if (rolling_) travel_pan_ = position(ds, source_x(ds, 0x19));
     acoustics(game);
     if (room_ == Area::Quiet) return;
 
@@ -305,32 +355,37 @@ void Foley::update(const Game& game, bool travelling) {
 }
 
 void Foley::mix(float* out, int frames, float effects, float ambience) {
-    for (auto& v : voices_) {
-        if (!v.clip) continue;
-        for (int i = 0; i < frames; ++i) {
-            if (v.cursor < 0) {
-                ++v.cursor;
-                continue;
+    for (auto& voice : voices_) {
+        if (!voice.clip) continue;
+        const auto& clip = *voice.clip;
+        bool active = false;
+        for (auto& path : voice.paths) {
+            if (path.gain == 0) continue;
+            const int first = std::clamp(static_cast<int>(std::ceil(-path.cursor)), 0, frames);
+            path.cursor += static_cast<float>(first);
+            for (int i = first; i < frames; ++i) {
+                const auto k = static_cast<std::size_t>(path.cursor);
+                if (k + 1 >= clip.size()) {
+                    path.gain = 0;
+                    break;
+                }
+                const float f = path.cursor - static_cast<float>(k);
+                const float sample = std::lerp(clip[k], clip[k + 1], f);
+                path.filtered += path.damping * (sample - path.filtered);
+                const float value = effects * path.gain * path.filtered;
+                out[2 * i] += value * (1 - path.pan);
+                out[2 * i + 1] += value * (1 + path.pan);
+                path.cursor += path.rate;
             }
-            const auto k = static_cast<std::size_t>(v.cursor);
-            if (k + 1 >= v.clip->size()) {
-                v.clip = nullptr;
-                break;
-            }
-            const float f = v.cursor - static_cast<float>(k);
-            const float sample = std::lerp((*v.clip)[k], (*v.clip)[k + 1], f);
-            v.filtered += v.damping * (sample - v.filtered);
-            const float value = effects * v.gain * v.filtered;
-            out[2 * i] += value * (1 - v.pan);
-            out[2 * i + 1] += value * (1 + v.pan);
-            v.cursor += v.rate;
+            active |= path.gain != 0;
         }
+        if (!active) voice.clip = nullptr;
     }
 
     // Interpolate the spectrum of a single continuous noise field. Changing
     // rooms never starts an additional loop or crosses a recorded seam.
-    const float air = room_ == Area::Waste ? 0.050f : room_ == Area::Quiet ? 0.0f : 0.014f;
-    const float rain = room_ == Area::Forest ? 0.028f : 0.0f;
+    const float air = room_ == Area::Waste ? .050f * wind_.exposure : room_ == Area::Quiet ? 0.f : .014f;
+    const float rain = room_ == Area::Forest ? .042f * wind_.exposure : 0.f;
     const float rumble = room_ == Area::Mine ? 0.21f : room_ == Area::Keep ? 0.14f : 0.0f;
     auto& w = wind_;
     for (int i = 0; i < frames; ++i) {
@@ -341,23 +396,29 @@ void Foley::mix(float* out, int frames, float effects, float ambience) {
         w.air += 0.00016f * (air - w.air);
         w.rain += 0.00016f * (rain - w.rain);
         w.rumble += 0.00016f * (rumble - w.rumble);
-        drift_ += 0.097f / kRate;
-        if (drift_ >= 1) drift_ -= 1;
-        const float bed = (w.low * w.rumble + (w.mid - w.low) * w.air) *
-                          (0.82f + 0.18f * std::sin(kTau * drift_));
+        // Slowly varying turbulence instead of a periodic amplitude sweep.
+        w.gust += .000047f * (n - w.gust);
+        w.swell += .00012f * (w.gust - w.swell);
+        const float swell = std::clamp(.86f + 62 * w.swell, .59f, 1.22f);
+        const float bed = (w.low * w.rumble + (w.mid - w.low) * w.air) * swell;
         const float drops = (w.high - w.mid) * w.rain;
-        travel_gain_ += 0.008f * ((rolling_ ? 1.0f : 0.0f) - travel_gain_);
         debris_gain_ += 0.002f * ((breaking_ ? 1.0f : 0.0f) - debris_gain_);
         const float debris = debris_gain_ * (0.95f * w.low + 0.13f * w.mid + 0.022f * n);
         float travel = 0;
-        if (travel_gain_ > 0.0001f) {
-            motion_ += 8.4f / kRate;
-            if (motion_ >= 1) motion_ -= 1;
-            const float pulse = std::sin(kTau * motion_);
-            phase_ += (127 + 8 * pulse) / kRate;
-            if (phase_ >= 1) phase_ -= 1;
-            const float drive = 0.089f * std::sin(kTau * phase_) + 0.034f * std::sin(kTau * 3 * phase_);
-            travel = travel_gain_ * (0.80f + 0.20f * pulse) * (drive + 0.17f * w.mid + 0.04f * pulse * w.high);
+        auto& bomb = travel_;
+        bomb.gain += (rolling_ ? .0013f : .008f) * (bomb.level - bomb.gain);
+        if (bomb.gain > .0001f) {
+            bomb.pan += .0011f * (bomb.target_pan - bomb.pan);
+            bomb.brightness += .0011f * (bomb.cutoff - bomb.brightness);
+            bomb.motion += 8.4f / kRate;
+            if (bomb.motion >= 1) bomb.motion -= 1;
+            const float pulse = std::sin(kTau * bomb.motion);
+            bomb.phase += (127 + 8 * pulse) / kRate;
+            if (bomb.phase >= 1) bomb.phase -= 1;
+            const float drive = .069f * std::sin(kTau * bomb.phase) + .029f * std::sin(kTau * 3 * bomb.phase);
+            const float contact = .17f * w.mid + (.042f + .031f * pulse) * w.high;
+            bomb.filtered += bomb.brightness * (drive + contact - bomb.filtered);
+            travel = bomb.gain * (.80f + .20f * pulse) * bomb.filtered;
         }
         auto& water = water_;
         const float foam = noise(seed_);
@@ -366,10 +427,15 @@ void Foley::mix(float* out, int frames, float effects, float ambience) {
         water.spread += .22f * (noise(seed_) - water.spread);
         water.gain += .00023f * (water.target - water.gain);
         water.pan += .00031f * (water.direction - water.pan);
-        const float flow = water.gain * (1.36f * water.wash + .42f * water.spray);
-        const float width = .23f * water.spread * water.gain + flow * water.pan;
+        // The broad wash remains centred on the actual water cells. Higher
+        // spray fluctuates independently on a shorter time scale.
+        water.churn += .00033f * (foam - water.churn);
+        water.crest += .00051f * (water.churn - water.crest);
+        const float spray = std::clamp(.33f + 26 * water.crest, .08f, .74f);
+        const float flow = water.gain * (1.27f * water.wash + spray * water.spray);
+        const float width = (.18f + .24f * spray) * water.spread * water.gain + flow * water.pan;
         const float fx = effects * (travel + debris);
-        const float side = effects * (travel * travel_pan_ + debris * door_pan_);
+        const float side = effects * (travel * bomb.pan + debris * door_pan_);
         out[2 * i] += ambience * (bed + drops + flow - width) + fx - side;
         out[2 * i + 1] += ambience * (bed + .75f * drops + .25f * foam * w.rain + flow + width) + fx + side;
     }

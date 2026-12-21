@@ -166,7 +166,7 @@ void Renderer::render(const Scene& scene, Image& out, const RenderOptions& opt) 
     playfield(scene, out, opt, nullptr);
 }
 
-void Renderer::playfield(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers) const {
+void Renderer::playfield(const Scene& scene, Image& out, const RenderOptions& opt, Layers* layers, Image* underlay) const {
     const int width = kWidth + 2 * opt.extra;
     out.resize(width, kHeight);
     const Machine& m = *scene.machine;
@@ -245,6 +245,7 @@ void Renderer::playfield(const Scene& scene, Image& out, const RenderOptions& op
     }
     if (opt.text) draw_text(scene, shift, (ds.u16(0x1CF6) & 0x100) ? &tiles : nullptr, out,
                             layers ? layers->pixels.data() : nullptr);
+    if (underlay) *underlay = std::move(tiles);
 }
 
 // One map layer (cells: bits 0-9 metatile) over the camera window.

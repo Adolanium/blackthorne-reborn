@@ -60,11 +60,17 @@ def main():
     mode.add_argument("--record", action="store_true", help="capture native frames and selected output frames")
     parser.add_argument("--enhanced", action="store_true")
     parser.add_argument("--vista", action="store_true")
+    parser.add_argument("--relief", action="store_true")
+    parser.add_argument("--wide", action="store_true")
     parser.add_argument("--packs", type=str)
     parser.add_argument("--foley", action="store_true")
     parser.add_argument("--mute-music", action="store_true")
     args = parser.parse_args()
     command = [args.game, args.data, "--size", args.size, "--route", args.work]
+    if args.relief:
+        command += ["--relief", "1"]
+    if args.wide:
+        command += ["--wide", "1"]
     if args.vista:
         command += ["--vista", "1"]
     if args.enhanced:
@@ -77,7 +83,10 @@ def main():
         command += ["--packs", args.packs]
     peak = run(command + (["--record"] if args.record else ["--pace"] if args.pace else []))
     rows = read(args.work / "frames.csv")
-    print((args.work / "session.txt").read_text().strip())
+    session = (args.work / "session.txt").read_text().strip()
+    print(session)
+    if args.relief and ", relief," not in session:
+        raise SystemExit("requested 3D presentation fell back to software")
     if args.record:
         with wave.open(str(args.work / "mix.wav"), "rb") as mix:
             if (mix.getnchannels(), mix.getframerate(), mix.getsampwidth(), mix.getnframes()) != (2, 44100, 2, 735 * len(rows)):
