@@ -79,8 +79,9 @@ with depth, moving water, actor lighting and optional local background art.
 Start it with `--vista 1`. See [the pack layout](docs/VISUALS.md#vista).
 
 **F3** switches between Relief and Vista. Relief builds a 3D scene from
-the displayed map and poses on Windows with Direct3D 11. It keeps the
-original side view and animation timing. Press F7 for widescreen or F6
+the displayed map and poses on Windows with Direct3D 11. An optional
+[local player mesh pack](docs/VISUALS.md#player-meshes) adds detailed
+poses with the original timing. Press F7 for widescreen or F6
 for Classic. Other backends use Vista. For a widescreen start, run
 `blackthorne --relief 1 --wide 1 --size 1728x960`. See
 [Relief and local maps](docs/VISUALS.md#relief).

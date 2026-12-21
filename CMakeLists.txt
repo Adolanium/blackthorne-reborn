@@ -55,6 +55,7 @@ add_library(btrender STATIC
     src/render/relief_renderer.cpp
     src/render/relief_gpu.cpp
     src/render/figures.cpp
+    src/render/pose_pack.cpp
     src/render/fixtures.cpp
     src/render/scenery.cpp
 )
@@ -155,6 +156,10 @@ target_link_libraries(btvistatests PRIVATE btrender SDL3::SDL3-static)
 add_test(NAME vista COMMAND btvistatests
          "C:/Program Files (x86)/Blizzard Classics/Blackthorne/BTHORNE/DATA.DAT")
 set_tests_properties(vista PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(btposepacktests tests/pose_pack_tests.cpp)
+target_link_libraries(btposepacktests PRIVATE btrender)
+add_test(NAME pose_pack COMMAND btposepacktests)
 
 add_executable(btrelieftests tests/relief_tests.cpp)
 target_link_libraries(btrelieftests PRIVATE btrender)

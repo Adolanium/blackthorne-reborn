@@ -10,7 +10,9 @@
 
 #include "render/relief_shaders.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -99,6 +101,85 @@ struct Geometry {
     }
 };
 
+// The actor pass covers only its bounding rectangle at the existing 4x
+// display scale. Keep its origin on a whole output pixel so moving the
+// rectangle between frames never changes the sample pattern.
+struct ActorRect {
+    float x, y, right, bottom;
+    bool empty() const { return right<=x || bottom<=y; }
+};
+
+ActorRect bounds(const Mesh& mesh, float width, float height) {
+    float left=width, top=height, right=0, bottom=0;
+    for(const auto& v:mesh.vertices) {
+        left=std::min(left,v.position.x);
+        top=std::min(top,v.position.y);
+        right=std::max(right,v.position.x);
+        bottom=std::max(bottom,v.position.y);
+    }
+    if(left>=right || top>=bottom) return {};
+    return {std::max(0.f,std::floor(left*4)-1),std::max(0.f,std::floor(top*4)-1),
+            std::min(width*4,std::ceil(right*4)+1),std::min(height*4,std::ceil(bottom*4)+1)};
+}
+
+struct Constants {
+    Uniforms scene;
+    ActorRect actors;
+};
+
+struct ActorTarget {
+    static constexpr DXGI_FORMAT format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    Texture resolved;
+    ComPtr<ID3D11Texture2D> samples;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+
+    bool allocate(ID3D11Device* dev, unsigned count) {
+        if(count>1) {
+            UINT levels=0, support=0;
+            constexpr UINT required=D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE |
+                                    D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
+            if(FAILED(dev->CheckFormatSupport(format,&support)) || (support&required)!=required ||
+               FAILED(dev->CheckMultisampleQualityLevels(format,count,&levels)) || !levels ||
+               FAILED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_D32_FLOAT,count,&levels)) || !levels)
+                return false;
+        }
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=resolved.width; desc.Height=resolved.height;
+        desc.MipLevels=desc.ArraySize=1;
+        desc.SampleDesc.Count=count;
+        desc.Format=DXGI_FORMAT_D32_FLOAT;
+        desc.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> z, color;
+        ComPtr<ID3D11DepthStencilView> dsv;
+        ComPtr<ID3D11RenderTargetView> rtv;
+        if(FAILED(dev->CreateTexture2D(&desc,nullptr,&z)) ||
+           FAILED(dev->CreateDepthStencilView(z.Get(),nullptr,&dsv))) return false;
+        if(count>1) {
+            desc.Format=format;
+            desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+            if(FAILED(dev->CreateTexture2D(&desc,nullptr,&color)) ||
+               FAILED(dev->CreateRenderTargetView(color.Get(),nullptr,&rtv))) return false;
+        }
+        samples=color;
+        depth=dsv;
+        target=count>1 ? rtv : resolved.target;
+        return true;
+    }
+
+    void reserve(ID3D11Device* dev, ActorRect rect) {
+        const auto w=static_cast<unsigned>(rect.right-rect.x), h=static_cast<unsigned>(rect.bottom-rect.y);
+        if(w<=resolved.width && h<=resolved.height) return;
+        // Grow in blocks, not once per arm motion or camera step.
+        const auto width=std::max(resolved.width,(w+255u)&~255u);
+        const auto height=std::max(resolved.height,(h+127u)&~127u);
+        *this={};
+        resolved.create(dev,width,height,format,true);
+        if(!allocate(dev,4) && !allocate(dev,2) && !allocate(dev,1))
+            throw std::runtime_error("actor depth target");
+    }
+};
+
 // Record on a separate context. ExecuteCommandList restores SDL's blend,
 // viewport, shader, buffer and texture bindings before the next SDL draw.
 class D3D final : public Device {
@@ -116,6 +197,7 @@ class D3D final : public Device {
     ComPtr<ID3D11Texture2D> final_, read_;
     std::unique_ptr<SDL_Texture,decltype(&SDL_DestroyTexture)> texture_{nullptr,SDL_DestroyTexture};
     Geometry static_, moving_;
+    ActorTarget actors_;
     Texture page_, tiles_, hud_, tags_, base_, lit_, far_, atlas_, panel_, sill_;
     std::array<Texture,4> surface_;
     unsigned loaded_=0;
@@ -129,7 +211,7 @@ class D3D final : public Device {
         final_=static_cast<ID3D11Texture2D*>(SDL_GetPointerProperty(SDL_GetTextureProperties(texture_.get()),
                 SDL_PROP_TEXTURE_D3D11_TEXTURE_POINTER,nullptr));
         if (!final_) throw std::runtime_error("no display texture");
-        output_.Reset(); read_.Reset();
+        output_.Reset(); read_.Reset(); actors_={};
         check(dev->CreateRenderTargetView(final_.Get(),nullptr,&output_),"create display view");
         page_.create(dev,w,h,DXGI_FORMAT_B8G8R8A8_UNORM);
         tiles_.create(dev,w,h,DXGI_FORMAT_B8G8R8A8_UNORM);
@@ -180,7 +262,7 @@ public:
         check(dev->CreateDeferredContext(0,&commands_),"deferred context");
         auto code=compile("meshVS","vs_5_0");
         check(dev->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mesh_vs_),"mesh shader");
-        static_assert(sizeof(Vertex)==48 && sizeof(Uniforms)==608);
+        static_assert(sizeof(Vertex)==48 && sizeof(Uniforms)==608 && sizeof(Constants)==624);
         D3D11_INPUT_ELEMENT_DESC attrs[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
@@ -195,11 +277,12 @@ public:
         };
         pixel("stonePS",stone_); pixel("actorPS",actor_); pixel("scenePS",scene_); pixel("finishPS",resolve_);
         D3D11_BUFFER_DESC u{};
-        u.ByteWidth=sizeof(Uniforms);
+        u.ByteWidth=sizeof(Constants);
         u.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         check(dev->CreateBuffer(&u,nullptr,&uniforms_),"scene constants");
         D3D11_RASTERIZER_DESC rs{};
         rs.FillMode=D3D11_FILL_SOLID; rs.CullMode=D3D11_CULL_NONE; rs.DepthClipEnable=TRUE;
+        rs.MultisampleEnable=TRUE;
         check(dev->CreateRasterizerState(&rs,&raster_),"raster state");
         D3D11_SAMPLER_DESC samp{};
         samp.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -237,9 +320,14 @@ public:
         tiles_.write(ctx,frame.tiles.pixels.data());
         hud_.write(ctx,frame.hud.pixels.data());
         tags_.write(ctx,frame.tags.data());
-        ctx->UpdateSubresource(uniforms_.Get(),0,nullptr,&c,0,0);
+        const auto rect=bounds(frame.actors,c.width,c.height);
+        const Constants data{c,rect};
+        ctx->UpdateSubresource(uniforms_.Get(),0,nullptr,&data,0,0);
         if (frame.changed || !static_.buffer) static_.upload(device_.Get(),ctx,frame.room);
-        moving_.upload(device_.Get(),ctx,frame.actors);
+        if(!rect.empty()) {
+            actors_.reserve(device_.Get(),rect);
+            moving_.upload(device_.Get(),ctx,frame.actors);
+        }
 
         auto bind=[&](ID3D11RenderTargetView* target, int w, int h, ID3D11DepthStencilView* z=nullptr) {
             const D3D11_VIEWPORT port{0,0,float(w),float(h),0,1};
@@ -261,12 +349,27 @@ public:
         cmd->ClearRenderTargetView(base_.target.Get(),clear);
         cmd->ClearDepthStencilView(depth_.Get(),D3D11_CLEAR_DEPTH,1,0);
         static_.render(cmd,stone_.Get(),frame.room.vertices.size());
-        moving_.render(cmd,actor_.Get(),frame.actors.vertices.size());
+
+        if(!rect.empty()) {
+            // Keep the same projection as the room. Only translate the
+            // viewport into the smaller target, preserving all subpixels.
+            const D3D11_VIEWPORT crop{-rect.x,-rect.y,float(base_.width),float(base_.height),0,1};
+            cmd->RSSetViewports(1,&crop);
+            cmd->OMSetRenderTargets(1,actors_.target.GetAddressOf(),actors_.depth.Get());
+            cmd->ClearRenderTargetView(actors_.target.Get(),clear);
+            cmd->ClearDepthStencilView(actors_.depth.Get(),D3D11_CLEAR_DEPTH,1,0);
+            moving_.render(cmd,actor_.Get(),frame.actors.vertices.size());
+            cmd->OMSetRenderTargets(0,nullptr,nullptr);
+            if(actors_.samples)
+                cmd->ResolveSubresource(actors_.resolved.image.Get(),0,actors_.samples.Get(),0,ActorTarget::format);
+        }
 
         cmd->IASetInputLayout(nullptr);
         cmd->VSSetShader(full_vs_.Get(),nullptr,0);
         bind(lit_.target.Get(),int(lit_.width),int(lit_.height));
         cmd->PSSetShaderResources(9,1,base_.view.GetAddressOf());
+        ID3D11ShaderResourceView* actorView=rect.empty() ? nullptr : actors_.resolved.view.Get();
+        cmd->PSSetShaderResources(11,1,&actorView);
         cmd->PSSetShader(scene_.Get(),nullptr,0);
         cmd->Draw(3,0);
         bind(output_.Get(),int(lit_.width),int(lit_.height));

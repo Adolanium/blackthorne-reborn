@@ -64,7 +64,10 @@ python tools/route.py build/Release/blackthorne.exe "<game>/DATA.DAT" out/relief
 
 A recorded widescreen run uses about 3 GiB. The route reports the active
 backend, loaded packs, ticks drawn in 3D, room rebuilds and peak triangle
-counts in `session.txt`. When explicitly testing Relief, the wrapper fails
+counts in `session.txt`. `player models` counts the loaded poses, while
+`fitted ticks` counts simulation ticks where a player mesh was drawn.
+Both should read zero with no player pack. Held refreshes do not add ticks.
+When explicitly testing Relief, the wrapper fails
 on software fallback. Normal interactive play still falls back to Vista.
 For a pack-free test, add `--packs` with an empty directory. Pass
 `--relief --wide --foley` to `tools/playtest.py` for the longer level runs.

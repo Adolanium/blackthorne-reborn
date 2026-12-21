@@ -416,7 +416,7 @@ int main(int argc, char** argv) {
     if (playback.active()) {
         bt::Image frame;
         const bool profile = !playback.route.empty();
-        unsigned mesh_frames = 0, builds = 0;
+        unsigned mesh_frames = 0, builds = 0, fitted = 0;
         std::size_t room_peak = 0, actor_peak = 0;
         bool ok = true;
         try {
@@ -431,6 +431,7 @@ int main(int argc, char** argv) {
                 if (profile && rendered) {
                     const auto& scene = relief.frame();
                     ++mesh_frames;
+                    fitted += scene.fitted ? 1 : 0;
                     builds += scene.changed ? 1 : 0;
                     room_peak = std::max(room_peak, scene.room.vertices.size() / 3);
                     actor_peak = std::max(actor_peak, scene.actors.vertices.size() / 3);
@@ -454,7 +455,8 @@ int main(int argc, char** argv) {
                 std::ofstream report(playback.route / "session.txt", std::ios::app);
                 report << (playback.resume ? "Resume" : "Route") << " 3D ticks " << mesh_frames
                        << ", room builds " << builds << ", peak triangles " << room_peak << " room, "
-                       << actor_peak << " actors\n";
+                       << actor_peak << " actors, player models " << relief.pose_count()
+                       << ", fitted ticks " << fitted << "\n";
                 if (!relief.available() || !mesh_frames || !room_peak || !actor_peak)
                     throw std::runtime_error("3D route did not render both mesh layers");
             }

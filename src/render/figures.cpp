@@ -1,4 +1,5 @@
 #include "render/relief.h"
+#include "render/pose_pack.h"
 
 #include <algorithm>
 #include <array>
@@ -165,6 +166,7 @@ struct Figure {
         for (int y = -1; y <= h; ++y) for (int x = -1; x <= w; ++x) {
             auto& n = node(x,y);
             int density = 0, tissue = 0;
+            Vec3 pigment{};
             // A tent-weighted neighbourhood gives round normals across
             // diagonal stair steps and keeps one-pixel straps and locks.
             for (int j = -2; j <= 2; ++j) for (int i = -2; i <= 2; ++i) {
@@ -172,13 +174,23 @@ struct Figure {
                 if (!q.ink) continue;
                 const int weight = (3-std::abs(i))*(3-std::abs(j));
                 density += weight;
-                if (q.group == n.group) tissue += weight;
+                if (q.group == n.group) {
+                    tissue += weight;
+                    if (hero) pigment += q.surface.color*float(weight);
+                }
                 n.gradient.x -= float(i*weight);
                 n.gradient.y -= float(j*weight);
             }
             if (!n.ink) continue;
             const float value = dot(n.surface.color,{.22f,.62f,.16f});
             n.height = .42f + float(density)*.031f + float(tissue)*.015f + .32f*value;
+            n.front.material = n.surface;
+            if (hero) {
+                // Keep the continuous underlayer behind the fitted limbs,
+                // even at the brightest pixel of a fully covered patch.
+                n.height *= .68f;
+                n.front.material.color = mix(n.surface.color,pigment/float(tissue),.32f);
+            }
         }
         for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
             auto& n = node(x,y);
@@ -186,7 +198,8 @@ struct Figure {
             const float dx = node(x-1,y).height - node(x+1,y).height;
             const float dy = node(x,y-1).height - node(x,y+1).height;
             auto normal = normalize(Vec3{dx,dy,2.4f} + n.gradient*.021f);
-            n.front = {point(x+.5f,y+.5f,origin+n.height),normal,n.surface};
+            n.front.position = point(x+.5f,y+.5f,origin+n.height);
+            n.front.normal = normal;
         }
     }
 
@@ -225,13 +238,30 @@ struct Figure {
         else if (a.group == c.group) cut(vb,vc,va);
         else mesh.tri(va,vb,vc);
     }
-    static Vertex rim(const Node& in, const Node& out, Vec3 direction) {
+    Vertex rim(const Node& in, const Node& out, Vec3 direction) const {
         // Both cells sharing this edge generate exactly the same seam.
-        const Vec3 normal = normalize(in.gradient+out.gradient+direction*24.f);
-        const float d = .36f + .14f*std::clamp(dot(normal,direction),0.f,1.f);
+        Vec3 normal = normalize(in.gradient+out.gradient+direction*24.f);
+        float d = .36f + .14f*std::clamp(dot(normal,direction),0.f,1.f);
+        if (hero) {
+            // Fit the crossing to the adjoining scanlines. A straight
+            // edge stays at the pixel boundary, a stair step is split
+            // between its two neighbours. Keep one-pixel tips intact.
+            const int dx = int(direction.x), dy = int(direction.y);
+            const int x = int(in.front.position.x)-box.l;
+            const int y = int(in.front.position.y)-box.t;
+            auto offset = [&](int side) {
+                const int u = x-dy*side, v = y+dx*side;
+                if (ink(u+dx,v+dy)) return 1;
+                if (!ink(u,v) && ink(u-dx,v-dy)) return -1;
+                return 0;
+            };
+            if (x+dx >= 0 && x+dx < w && y+dy >= 0 && y+dy < h)
+                d = .5f + .28f*std::clamp(offset(-1)+offset(1),-1,1);
+            normal = normalize(in.gradient+out.gradient+direction*9.f);
+        }
         auto pos = in.front.position+direction*d;
         pos.z = origin;
-        auto mat = in.surface;
+        auto mat = in.front.material;
         mat.color = mat.color*.78f;
         return {pos,normal,mat};
     }
@@ -248,6 +278,21 @@ struct Figure {
                 continue;
             }
             if (mask == 5 || mask == 10) {
+                // Keep diagonally touching fingers and cloth connected.
+                // Each half of the strip goes to the opposite centre.
+                const int a = mask == 5 ? 0 : 1;
+                if (hero && c[a]->group == c[a+2]->group) {
+                    for (const int i : {a,a+2}) {
+                        const auto& u = *c[i];
+                        const auto& v = *c[(i+2)%4];
+                        const auto& gap = *c[(i+1)%4];
+                        const auto start = rim(u,gap,steps[i]);
+                        const auto end = rim(v,gap,-steps[(i+1)%4]);
+                        face(u.front,start,end);
+                        face(u.front,end,v.front);
+                    }
+                    continue;
+                }
                 for (int i = 0; i < 4; ++i) if (c[i]->ink)
                     face(c[i]->front,rim(*c[i],*c[(i+1)%4],steps[i]),
                          rim(*c[i],*c[(i+3)%4],-steps[(i+3)%4]));
@@ -266,27 +311,41 @@ struct Figure {
         }
     }
 
-    void loft(Vec3 a, Vec3 b, Material m, std::initializer_list<Section> shape) {
+    void loft(Vec3 a, Vec3 b, Material m, std::initializer_list<Section> shape,
+              float welt = 0, Vec3 nextAxis = {}) {
         constexpr float c = .8660254f;
         constexpr std::array<float,12> cosine{1,c,.5f,0,-.5f,-c,-1,-c,-.5f,0,.5f,c};
         constexpr int count = int(cosine.size());
         const Vec3 axis = b-a;
-        const Vec3 side = normalize({axis.y,-axis.x,0});
-        const Vec3 front = normalize(cross(side,axis));
+        Vec3 side = normalize({axis.y,-axis.x,0});
+        Vec3 front = normalize(cross(side,axis));
         std::array<Vertex,count> previous{}, ring{};
         for (auto s = shape.begin(); s != shape.end(); ++s) {
             const auto& lo = s == shape.begin() ? *s : *(s-1);
             const auto& hi = s+1 == shape.end() ? *s : *(s+1);
-            const Vec3 center = a+axis*s->t+side*s->bend;
+            // At a joint, share the exact end ring with the next loft.
+            const bool join = s+1 == shape.end() && dot(nextAxis,nextAxis) > 0;
+            if (join) {
+                side = normalize({nextAxis.y,-nextAxis.x,0});
+                front = normalize(cross(side,nextAxis));
+            }
+            const Vec3 center = join ? b : a+axis*s->t+side*s->bend;
             Material tint = m;
             tint.color = tint.color*s->shade;
             for (int i = 0; i < count; ++i) {
                 const float x = cosine[i], z = cosine[(i+9)%count];
                 const Vec3 radial = side*(s->radius*x)+front*(s->depth*z);
                 const Vec3 across = front*(s->depth*x)-side*(s->radius*z);
-                const Vec3 along = axis*(hi.t-lo.t)+side*((hi.radius-lo.radius)*x+hi.bend-lo.bend)
+                const Vec3 along = join ? nextAxis :
+                                   axis*(hi.t-lo.t)+side*((hi.radius-lo.radius)*x+hi.bend-lo.bend)
                                  +front*((hi.depth-lo.depth)*z);
                 ring[i] = {center+radial, normalize(cross(along,across)),tint};
+                // A darker seam with a lit return follows the cloth.
+                // Baking it into adjacent rings avoids a floating thread.
+                if (welt && x*welt >= .5f) {
+                    const float shade = x*welt > .8f ? .78f : 1.07f;
+                    ring[i].material.color = tint.color*shade;
+                }
             }
             if (s != shape.begin()) {
                 for (int i = 0; i < count; ++i) {
@@ -510,8 +569,6 @@ struct Figure {
                .44f,.23f,binding,-.11f*d);
         stroke(point(x-.23f*d,y-2.85f,20.84f),point(x+1.89f*d,y-.51f,21.05f),
                .20f,.17f,cloth,-.38f*d);
-        stroke(point(x-1.03f*d,y+.91f,21.32f),point(x+1.35f*d,y+1.46f,21.18f),
-               .12f,.06f,paint(0x71667a,.87f),-.16f*d);
     }
 
     void reach() {
@@ -679,37 +736,32 @@ struct Figure {
             hip = std::clamp(hip,row.l+r,row.r-r);
             radius = r;
         }
-        const Vec3 a = point(hip,float(hipY),19.18f);
+        const Vec3 a = point(hip,hipY-1.45f,19.18f);
         const Vec3 k = point(knee.center(),ky+.5f,19.43f);
         const Vec3 b = point(ankle,top+.35f,19.23f);
         constexpr auto indigo = paint(0x28568d,.86f);
-        constexpr auto stitch = paint(0x6887a8,.84f);
-        const float legRadius = std::min(2.46f,knee.width()*.47f);
-        loft(a-Vec3{0,1.45f,0},k+Vec3{0,1.55f,0},indigo,
-             {{0,.7f,.45f},{.15f,radius*.92f,1.56f},{.38f,radius,2.2f},
-              {.58f,legRadius*1.1f,2.03f,0,.92f},{.69f,legRadius*1.04f,2.f},{.81f,legRadius,1.94f,0,.78f},
-              {.91f,legRadius*.88f,1.89f},{1,.13f,.1f}});
-        loft(k-Vec3{0,1.32f,0},b,indigo,
-             {{0,.1f,.15f},{.20f,legRadius,1.93f},{.57f,legRadius,2.10f},
-              {.74f,legRadius*.80f,1.72f,0,.79f},{.83f,legRadius*.91f,1.82f},{1,1.63f,1.63f}});
-        const float outer = hip < w*.5f ? -1.f : 1.f;
-        stroke(a+Vec3{outer*radius*.58f,1,1.45f},k+Vec3{outer*legRadius*.61f,0,1.69f},
-               .06f,.07f,stitch,.22f*outer);
-        const Vec3 pocket = mix(a,k,.27f);
-        stroke(pocket+Vec3{outer*1.78f,-.95f,1.52f},pocket+Vec3{-.37f*outer,-1.83f,2.21f},
-               .18f,.08f,paint(0x1b3662,.89f),.25f*outer);
-        for (int fold = 0; fold < 2; ++fold) {
-            const auto t = mix(a,k,.64f+fold*.12f);
-            stroke(t+Vec3{-1.73f*outer,.24f,1.63f},t+Vec3{.54f*outer,-.42f,2.01f},
-                   .17f,.06f,paint(0x264a75,.86f),.17f*outer);
-        }
+        // Share one knee ring at the measured top of the calf. The
+        // trouser folds and side seam follow the leg through the bend.
+        const Vec3 joint = mix(k-Vec3{0,1.32f,0},b,.20f);
+        const float outer = ankle < hip ? -1.f : 1.f;
+        const float r = std::min(2.46f,knee.width()*.47f);
+        loft(a,joint,indigo,
+             {{0,.7f,.45f},{.18f,radius*.91f,1.66f},{.42f,radius,2.2f},
+              {.66f,r*1.09f,2.11f},{.76f,r*1.02f,1.94f,0,.88f},
+              {.84f,r*1.05f,2.01f},{.91f,r*.98f,1.92f,0,.86f},{1,r,1.93f}},
+             outer,b-joint);
+        loft(joint,b,indigo,
+             {{0,r,1.93f},{.4625f,r,2.1f},{.675f,r*.8f,1.72f,0,.79f},
+              {.7875f,r*.91f,1.82f},{1,1.63f,1.63f}},outer);
         for (int y = ky-2; y <= ky+2; ++y) {
             const auto tear = band(y,knee.center(),flesh,2.2f);
             if (!tear.width() || tear.width() > 3 || !band(y,tear.center(),denim,1).width()) continue;
-            const auto left = point(float(tear.l),y+.43f,21.43f);
-            const auto right = point(float(tear.r),y+.7f,21.43f);
+            const auto left = point(float(tear.l),y+.43f,21.51f);
+            const auto right = point(float(tear.r),y+.7f,21.51f);
+            // Recess the raw fabric edge behind the exposed knee.
+            stroke(left+Vec3{-.18f,-.4f,-.21f},right+Vec3{.25f,-.48f,-.21f},
+                   .15f,.12f,indigo);
             stroke(left,right,.55f,.46f,tan);
-            stroke(left+Vec3{-.18f,-.4f,0},right+Vec3{.25f,-.48f,0},.15f,.12f,stitch);
             break;
         }
     }
@@ -750,11 +802,34 @@ struct Figure {
 
 } // namespace
 
-void figures(const View& view, Mesh& mesh, std::span<std::uint8_t> replace) {
+// A replacement is safe only when the displayed parts still form the
+// bank's canonical 32 by 48 frame. Partial poses use the visible samples.
+static bool fit_pose(const View& view, int slot, Mesh& mesh, const PosePack& poses) {
+    const auto& ds = view.scene.machine->ds;
+    const int first = ds.field(0x198a,slot);
+    if (ds.field(0x19b2,slot) != 3 || first > 250 || (first&1)) return false;
+    const bool flip = (ds.field(0x452,first)&32) != 0;
+    const int left = std::int16_t(ds.field(0x552,first+4));
+    const int top = std::int16_t(ds.field(0x652,first));
+    for (int i = 0; i < 3; ++i) {
+        const int p = first+i*2;
+        const int x = i == 2 ? left : left+16*(i^int(flip));
+        const int y = i == 2 ? top+16 : top;
+        if ((ds.field(0x452,p)&0xf0) != (flip ? 0xa0 : 0x80) ||
+            ds.field(0x952,p) != (i == 2 ? 32 : 16) ||
+            std::int16_t(ds.field(0x552,p)) != x || std::int16_t(ds.field(0x652,p)) != y ||
+            ds.field(0x752,p) != ds.field(0x16ba,slot)+288*i ||
+            ds.field(0x852,p) != Machine::kFrameSeg) return false;
+    }
+    return poses.append(mesh,ds.field(0x1782,slot),left-view.x,top-view.y,flip);
+}
+
+bool figures(const View& view, Mesh& mesh, std::span<std::uint8_t> replace, const PosePack* poses) {
+    bool fitted = false;
     std::fill(replace.begin(),replace.end(),std::uint8_t{});
-    if (!view.scene.machine || view.width <= 0 || view.height <= 0) return;
+    if (!view.scene.machine || view.width <= 0 || view.height <= 0) return false;
     const auto size = std::size_t(view.width)*view.height;
-    if (replace.size() < size || view.layers.size() < size || view.page.pixels.size() < size) return;
+    if (replace.size() < size || view.layers.size() < size || view.page.pixels.size() < size) return false;
     std::array<Actor,21> cast{};
     std::vector<Sample> samples(size);
     unpack(view,samples,cast);
@@ -767,6 +842,10 @@ void figures(const View& view, Mesh& mesh, std::span<std::uint8_t> replace) {
             if (samples[at].owner != i) continue;
             replace[at] = 1;
             figure.sample(x-box.l,y-box.t,samples[at].ink,view.page.pixels[at]);
+        }
+        if (poses && figure.hero && fit_pose(view,2*int(i-1),mesh,*poses)) {
+            fitted = true;
+            continue;
         }
         const auto head = figure.hero ? figure.profile() : Head{};
         if (head.facing && figure.ink(head.x,head.y) == 12) figure.highlights();
@@ -783,6 +862,7 @@ void figures(const View& view, Mesh& mesh, std::span<std::uint8_t> replace) {
             if (gun.direction) figure.firearm(gun);
         }
     }
+    return fitted;
 }
 
 } // namespace bt::relief
